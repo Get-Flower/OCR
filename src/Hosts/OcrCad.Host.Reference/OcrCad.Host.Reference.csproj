@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>OcrCad.Host.Reference</AssemblyName>
+    <RootNamespace>OcrCad.Host.Reference</RootNamespace>
+    <Description>In-memory reference host implementing every Core port. Used by Core.Tests and FakeHost.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\OcrCad.Core.csproj" />
+  </ItemGroup>
+</Project>

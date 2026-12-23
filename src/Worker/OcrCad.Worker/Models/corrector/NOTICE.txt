@@ -1,0 +1,10 @@
+Text correction model
+=====================
+
+macbert4csc_quantized.onnx and vocab.txt come from the open-source pycorrector project:
+
+  - Project: pycorrector (https://github.com/shibing624/pycorrector), Apache License 2.0
+  - Model: shibing624/macbert4csc-base-chinese, Apache License 2.0
+  - ONNX export: Xenova/macbert4csc-base-chinese (onnx/model_quantized.onnx, onnx/vocab.txt)
+
+The model is loaded by OcrCad.Worker through ONNX Runtime (Microsoft.ML.OnnxRuntime).

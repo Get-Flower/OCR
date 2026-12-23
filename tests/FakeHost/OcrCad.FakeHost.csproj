@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>OcrCad.FakeHost</AssemblyName>
+    <RootNamespace>OcrCad.FakeHost</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Core\OcrCad.Core.csproj" />
+    <ProjectReference Include="..\..\src\Hosts\OcrCad.Host.Reference\OcrCad.Host.Reference.csproj" />
+  </ItemGroup>
+</Project>

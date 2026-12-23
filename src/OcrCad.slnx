@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/Core/">
+    <Project Path="Core/OcrCad.Core.csproj" />
+  </Folder>
+  <Folder Name="/Hosts/">
+    <Project Path="Hosts/OcrCad.Host.Reference/OcrCad.Host.Reference.csproj" />
+    <Project Path="Hosts/OcrCad.Host.ZwCad/OcrCad.Host.ZwCad.csproj" />
+    <Project Path="Hosts/OcrCad.Host.Template/OcrCad.Host.Template.csproj" />
+  </Folder>
+  <Folder Name="/Worker/">
+    <Project Path="Worker/OcrCad.Worker/OcrCad.Worker.csproj" />
+  </Folder>
+  <Project Path="../tests/Core.Tests/OcrCad.Core.Tests.csproj" />
+  <Project Path="../tests/Worker.Tests/OcrCad.Worker.Tests.csproj" />
+  <Project Path="../tests/FakeHost/OcrCad.FakeHost.csproj" />
+</Solution>

@@ -1,0 +1,20 @@
+{
+  "region": { "width": 120.0, "height": 30.0 },
+  "scene": {
+    "strokes": [
+      { "pts": [15, 4, 15, 14], "closed": false },
+      { "pts": [100, 4, 100, 14], "closed": false },
+      { "pts": [15, 8, 100, 8], "closed": false },
+      { "pts": [60, 20, 60, 26], "closed": false },
+      { "pts": [60, 23, 95, 23], "closed": false }
+    ],
+    "fills": [
+      { "loops": [[15, 8, 21, 6, 21, 10]] },
+      { "loops": [[100, 8, 94, 6, 94, 10]] },
+      { "loops": [[60, 23, 66, 21, 66, 25]] }
+    ],
+    "occluders": [{ "x": 36, "y": 9, "w": 36, "h": 6 }],
+    "warnings": []
+  },
+  "options": { "targetLongSidePx": 3000, "engine": "rapidocr", "lang": "ch", "tiles": "auto", "deskew": true }
+}

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>OcrCad.Core</AssemblyName>
+    <RootNamespace>OcrCad.Core</RootNamespace>
+    <Description>Host-free core for the OcrCad plugin: geometry, scene model, layout, fit, ports and sidecar protocol.</Description>
+  </PropertyGroup>
+</Project>

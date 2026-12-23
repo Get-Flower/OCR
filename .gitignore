@@ -1,0 +1,10 @@
+bin/
+obj/
+deploy/
+build/deploy/
+build/out/
+*.user
+*.suo
+.vs/
+__pycache__/
+_spacetest.bin

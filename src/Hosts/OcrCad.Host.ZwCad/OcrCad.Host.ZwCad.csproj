@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>OcrCad.Host.ZwCad</AssemblyName>
+    <RootNamespace>OcrCad.Host.ZwCad</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <Description>ZWCAD 2026 host adapter for OcrCad (net48, x64).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\OcrCad.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\HostBridge\**\*.cs" Link="HostBridge\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\*.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="ZwDatabaseMgd">
+      <HintPath>$(HostDirZwCad)\ZwDatabaseMgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ZwDatabaseMgdBrep">
+      <HintPath>$(HostDirZwCad)\ZwDatabaseMgdBrep.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ZwManaged">
+      <HintPath>$(HostDirZwCad)\ZwManaged.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ZcWindows">
+      <HintPath>$(HostDirZwCad)\ZcWindows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ZdWindows">
+      <HintPath>$(HostDirZwCad)\ZdWindows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ZwGeoManaged">
+      <HintPath>$(HostDirZwCad)\ZwGeoManaged.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+  </ItemGroup>
+</Project>

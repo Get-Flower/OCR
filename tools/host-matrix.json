@@ -1,0 +1,48 @@
+{
+  "host": "ZWCAD",
+  "series": "2026",
+  "location": "E:\\zwcad\\1\\",
+  "runtime": "native (no CLR header on ZWCAD.exe)",
+  "adapter_tfm": "net48",
+  "platform": "x64",
+  "ribbon_namespace": "ZwSoft.Windows",
+  "ribbon_assembly": "ZdWindows.dll",
+  "assemblies": {
+    "ZwDatabaseMgd.dll": {
+      "present": true,
+      "tfm": {}
+    },
+    "ZwDatabaseMgdBrep.dll": {
+      "present": true,
+      "tfm": {}
+    },
+    "ZwManaged.dll": {
+      "present": true,
+      "tfm": {}
+    },
+    "ZcWindows.dll": {
+      "present": true,
+      "tfm": {
+        "netframework": [
+          "4.7"
+        ]
+      }
+    },
+    "ZdWindows.dll": {
+      "present": true,
+      "tfm": {
+        "netframework": [
+          "4.7"
+        ]
+      }
+    },
+    "ZwGeoManaged.dll": {
+      "present": true,
+      "tfm": {
+        "netframework": [
+          "4.7"
+        ]
+      }
+    }
+  }
+}
