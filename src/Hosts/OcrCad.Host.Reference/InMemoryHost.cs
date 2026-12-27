@@ -29,6 +29,8 @@ namespace OcrCad.Host.Reference
         public SceneCapture NextCapture { get; set; } = new SceneCapture(new Scene(), new List<string>());
         /// <summary>Ratio of actual glyph ink height to text height used by the simulated extents probe.</summary>
         public double SimulatedInkRatio { get; set; } = 0.85;
+        /// <summary>Natural text width relative to the target ink width (2.0 simulates a font wider than the OCR box).</summary>
+        public double SimulatedWidthRatio { get; set; } = 1.0;
         public RecordingMessenger Messages { get; private set; }
         public List<TextSpec> EmittedSpecs { get; } = new List<TextSpec>();
         public List<SimulatedEntity> SimulatedEntities { get; } = new List<SimulatedEntity>();
@@ -129,6 +131,7 @@ namespace OcrCad.Host.Reference
 
                 double inkHeight = state.CurrentHeight * _host.SimulatedInkRatio;
                 double inkWidth = state.TargetInkW
+                    * _host.SimulatedWidthRatio
                     * (state.CurrentHeight / Safe(state.EmitHeight))
                     * (state.CurrentWidthFactor / Safe(state.EmitWidthFactor));
                 if (!(inkWidth > 0) || !(inkHeight > 0)) return box;
@@ -184,7 +187,7 @@ namespace OcrCad.Host.Reference
                     string fingerprint = handle != null ? handle.Fingerprint : null;
                     if (string.IsNullOrEmpty(id) || id.StartsWith("missing", StringComparison.OrdinalIgnoreCase))
                     {
-                        Skip(report, id, "handle not found");
+                        Skip(report, id, "handle not found", true);
                         continue;
                     }
 
@@ -200,11 +203,12 @@ namespace OcrCad.Host.Reference
                 return report;
             }
 
-            private static void Skip(EraseReport report, string handle, string reason)
+            private static void Skip(EraseReport report, string handle, string reason, bool gone = false)
             {
                 report.Skipped++;
                 report.SkippedHandles.Add(handle);
                 report.Reasons.Add(handle + ": " + reason);
+                if (gone) report.GoneHandles.Add(handle);
             }
         }
     }

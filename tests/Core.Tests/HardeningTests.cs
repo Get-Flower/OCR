@@ -52,6 +52,8 @@ namespace OcrCad.Core.Tests
                     Layer = "TEXT_OCR",
                     TextStyle = "STYLE_OCR",
                     TextStylePreset = "shx-gb",
+                    TextStyleEn = "STYLE_EN",
+                    TextStylePresetEn = "shx-simplex",
                     ShowPreview = false,
                     ConfidenceThreshold = 0.5,
                     VerticalMode = "mtextVertical",
@@ -59,7 +61,8 @@ namespace OcrCad.Core.Tests
                     TextCorrectionThreshold = 0.6,
                     DebugText = true,
                     PreviewOwnerHook = 0,
-                    FontInkHeightRatio = 0.9
+                    FontInkHeightRatio = 0.9,
+                    MinWidthFactor = 0.85
                 };
                 settings.SymbolMap["φ"] = "Φ";
                 settings.Save(temp);
@@ -71,6 +74,8 @@ namespace OcrCad.Core.Tests
                 Assert.Equal("TEXT_OCR", loaded.Layer);
                 Assert.Equal("STYLE_OCR", loaded.TextStyle);
                 Assert.Equal("shx-gb", loaded.TextStylePreset);
+                Assert.Equal("STYLE_EN", loaded.TextStyleEn);
+                Assert.Equal("shx-simplex", loaded.TextStylePresetEn);
                 Assert.False(loaded.ShowPreview);
                 Assert.Equal(0.5, loaded.ConfidenceThreshold, 6);
                 Assert.Equal("mtextVertical", loaded.VerticalMode);
@@ -79,12 +84,47 @@ namespace OcrCad.Core.Tests
                 Assert.True(loaded.DebugText);
                 Assert.Equal(0, loaded.PreviewOwnerHook);
                 Assert.Equal(0.9, loaded.FontInkHeightRatio, 6);
+                Assert.Equal(0.85, loaded.MinWidthFactor, 6);
                 Assert.Equal("Φ", loaded.SymbolMap["φ"]);
             }
             finally
             {
                 if (File.Exists(temp)) File.Delete(temp);
             }
+        }
+
+        [Fact]
+        public void Settings_Clone_IsDeepAndPreservesHiddenKeys()
+        {
+            var settings = new Settings
+            {
+                Engine = "tesseract",
+                Lang = "eng",
+                Layer = "TEXT_OCR",
+                DebugText = true,
+                PreviewOwnerHook = 0,
+                FontInkHeightRatio = 0.9,
+                MinWidthFactor = 0.8
+            };
+            settings.SymbolMap["φ"] = "Φ";
+
+            Settings copy = settings.Clone();
+            copy.Layer = "OTHER";
+            copy.SymbolMap["φ"] = "X";
+            copy.MinWidthFactor = 0.6;
+
+            Assert.Equal("TEXT_OCR", settings.Layer);
+            Assert.Equal("Φ", settings.SymbolMap["φ"]);
+            Assert.Equal("tesseract", copy.Engine);
+            Assert.Equal("eng", copy.Lang);
+            Assert.True(copy.DebugText);
+            Assert.Equal(0, copy.PreviewOwnerHook);
+            Assert.Equal(0.9, copy.FontInkHeightRatio, 6);
+            Assert.Equal(0.8, settings.MinWidthFactor, 6);
+            Assert.Equal(0.75, new Settings().MinWidthFactor, 6);
+            var defaults = new Settings();
+            Assert.Equal("OCR_STYLE_EN", defaults.TextStyleEn);
+            Assert.Equal("ttf-arial", defaults.TextStylePresetEn);
         }
 
         [Fact]

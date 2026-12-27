@@ -15,6 +15,9 @@ namespace OcrCad.Core.Diagnostics
         public string Layer { get; set; } = "OCR_TEXT";
         public string TextStyle { get; set; } = "OCR_STYLE";
         public string TextStylePreset { get; set; } = "ttf-simsun";
+        /// <summary>Text style for Latin-only (English/digits/symbols) recognized text.</summary>
+        public string TextStyleEn { get; set; } = "OCR_STYLE_EN";
+        public string TextStylePresetEn { get; set; } = "ttf-arial";
         public bool ShowPreview { get; set; } = true;
         public double ConfidenceThreshold { get; set; } = 0.35;
         public string WorkerPath { get; set; } = "";
@@ -24,6 +27,8 @@ namespace OcrCad.Core.Diagnostics
         public bool DebugText { get; set; } = false;
         public double PreviewOwnerHook { get; set; } = 1;
         public double FontInkHeightRatio { get; set; } = 0.85;
+        /// <summary>Lower bound of the width factor correction; avoids over-compressing glyph width and spacing.</summary>
+        public double MinWidthFactor { get; set; } = 0.75;
         public Dictionary<string, string> SymbolMap { get; set; } = new Dictionary<string, string>();
 
         public static string AppDataDir
@@ -54,6 +59,10 @@ namespace OcrCad.Core.Diagnostics
                 settings.Layer = map.GetString("layer", settings.Layer);
                 settings.TextStyle = map.GetString("textStyle", settings.TextStyle);
                 settings.TextStylePreset = map.GetString("textStylePreset", settings.TextStylePreset);
+                settings.TextStyleEn = map.GetString("textStyleEn", settings.TextStyleEn);
+                settings.TextStylePresetEn = map.GetString("textStylePresetEn", settings.TextStylePresetEn);
+                if (string.IsNullOrEmpty(settings.TextStyleEn)) settings.TextStyleEn = "OCR_STYLE_EN";
+                if (string.IsNullOrEmpty(settings.TextStylePresetEn)) settings.TextStylePresetEn = "ttf-arial";
                 settings.ShowPreview = map.GetBool("showPreview", settings.ShowPreview);
                 settings.ConfidenceThreshold = map.GetDouble("confidenceThreshold", settings.ConfidenceThreshold);
                 settings.WorkerPath = map.GetString("workerPath", settings.WorkerPath);
@@ -66,6 +75,8 @@ namespace OcrCad.Core.Diagnostics
                 Dictionary<string, object> calibration = map.GetMap("fontCalibration");
                 if (calibration != null) settings.FontInkHeightRatio = calibration.GetDouble("inkHeightRatio", settings.FontInkHeightRatio);
                 if (!(settings.FontInkHeightRatio > 0.2 && settings.FontInkHeightRatio < 1.5)) settings.FontInkHeightRatio = 0.85;
+                settings.MinWidthFactor = map.GetDouble("minWidthFactor", settings.MinWidthFactor);
+                if (!(settings.MinWidthFactor >= 0.3 && settings.MinWidthFactor <= 1.0)) settings.MinWidthFactor = 0.75;
                 Dictionary<string, object> symbols = map.GetMap("symbolMap");
                 if (symbols != null)
                 {
@@ -92,6 +103,34 @@ namespace OcrCad.Core.Diagnostics
             File.WriteAllText(file, MiniJson.Serialize(ToMap()));
         }
 
+        /// <summary>Returns a deep copy so editors can work on a draft without touching live values.</summary>
+        public Settings Clone()
+        {
+            var copy = new Settings();
+            copy.Engine = Engine;
+            copy.Lang = Lang;
+            copy.TargetLongSidePx = TargetLongSidePx;
+            copy.Layer = Layer;
+            copy.TextStyle = TextStyle;
+            copy.TextStylePreset = TextStylePreset;
+            copy.TextStyleEn = TextStyleEn;
+            copy.TextStylePresetEn = TextStylePresetEn;
+            copy.ShowPreview = ShowPreview;
+            copy.ConfidenceThreshold = ConfidenceThreshold;
+            copy.WorkerPath = WorkerPath;
+            copy.VerticalMode = VerticalMode;
+            copy.TextCorrection = TextCorrection;
+            copy.TextCorrectionThreshold = TextCorrectionThreshold;
+            copy.DebugText = DebugText;
+            copy.PreviewOwnerHook = PreviewOwnerHook;
+            copy.FontInkHeightRatio = FontInkHeightRatio;
+            copy.MinWidthFactor = MinWidthFactor;
+            copy.SymbolMap = SymbolMap != null
+                ? new Dictionary<string, string>(SymbolMap)
+                : new Dictionary<string, string>();
+            return copy;
+        }
+
         public Dictionary<string, object> ToMap()
         {
             return new Dictionary<string, object>
@@ -102,6 +141,8 @@ namespace OcrCad.Core.Diagnostics
                 { "layer", Layer },
                 { "textStyle", TextStyle },
                 { "textStylePreset", TextStylePreset },
+                { "textStyleEn", TextStyleEn ?? "" },
+                { "textStylePresetEn", TextStylePresetEn ?? "" },
                 { "showPreview", ShowPreview },
                 { "confidenceThreshold", ConfidenceThreshold },
                 { "workerPath", WorkerPath ?? "" },
@@ -111,6 +152,7 @@ namespace OcrCad.Core.Diagnostics
                 { "debugText", DebugText },
                 { "previewOwnerHook", PreviewOwnerHook },
                 { "fontCalibration", new Dictionary<string, object> { { "inkHeightRatio", FontInkHeightRatio } } },
+                { "minWidthFactor", MinWidthFactor },
                 { "symbolMap", ToObjectMap(SymbolMap) }
             };
         }

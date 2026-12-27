@@ -72,14 +72,16 @@ namespace OcrCad.HostBridge
                 Scene = scene,
                 Map = Map,
                 PlaneZ = planeZ,
-                SourceHandles = sourceHandles,
-                SourceFingerprints = sourceFingerprints,
-                TargetLayer = (options != null && !string.IsNullOrEmpty(options.TargetLayer)) ? options.TargetLayer : "OCR_TEXT",
+                InverseUcs = inverse,
+                RotatedUcs = HasRotation(inverse),
                 WcsBounds = new Rect2(
                     Math.Min(region.WcsCorner1.X, region.WcsCorner2.X),
                     Math.Min(region.WcsCorner1.Y, region.WcsCorner2.Y),
                     Math.Max(region.WcsCorner1.X, region.WcsCorner2.X),
-                    Math.Max(region.WcsCorner1.Y, region.WcsCorner2.Y))
+                    Math.Max(region.WcsCorner1.Y, region.WcsCorner2.Y)),
+                SourceHandles = sourceHandles,
+                SourceFingerprints = sourceFingerprints,
+                TargetLayer = (options != null && !string.IsNullOrEmpty(options.TargetLayer)) ? options.TargetLayer : "OCR_TEXT"
             };
 
             using (AcDb.Transaction tr = db.TransactionManager.StartTransaction())
@@ -109,25 +111,49 @@ namespace OcrCad.HostBridge
         private void ProcessTopLevel(CaptureContext ctx, AcDb.Transaction tr, AcDb.Entity entity)
         {
             if (entity is AcDb.Viewport) return;
+            if (!IsVisibleInDrawing(tr, entity, false)) return;
 
-            Rect2 extents;
-            bool hasExtents = TryGetExtents(entity, out extents);
-
-            if (hasExtents && !ctx.WcsBounds.Intersects(extents)) return;
-
-            if (IsTextEntity(entity))
+            // Infinite lines have no finite extents; clip them directly to the region and never
+            // record them as cleanable sources.
+            if (entity is AcDb.Xline xline)
             {
-                if (hasExtents) AddOccluder(ctx, extents);
+                AddInfiniteLine(ctx, xline.BasePoint, xline.UnitDir, AcGe.Matrix3d.Identity, false);
                 return;
             }
 
-            if (!hasExtents)
+            if (entity is AcDb.Ray ray)
             {
+                AddInfiniteLine(ctx, ray.BasePoint, ray.UnitDir, AcGe.Matrix3d.Identity, true);
+                return;
+            }
+
+            Rect2 wcsExtents;
+            if (!TryGetExtents(entity, out wcsExtents))
+            {
+                if (IsTextEntity(entity)) return;
                 ctx.Scene.AddWarning("Skipped " + entity.GetType().Name + ": extents unavailable");
                 return;
             }
 
-            if (IsSourceCandidate(ctx, tr, entity, extents))
+            // Cheap WCS prefilter: an entity whose WCS AABB misses the picked region's WCS AABB
+            // cannot intersect the region under any UCS.
+            if (!ctx.WcsBounds.Intersects(wcsExtents)) return;
+
+            Rect2 localExtents;
+            if (!TryGetLocalExtents(ctx, entity, AcGe.Matrix3d.Identity, wcsExtents, out localExtents)) return;
+
+            if (IsTextEntity(entity))
+            {
+                AddOccluder(ctx, localExtents);
+                return;
+            }
+
+            // Region membership is tested in the region-local UCS frame using the exact UCS box of
+            // the entity, so a rotated UCS neither records out-of-region entities as OCRTEXT_CLEAN
+            // targets nor misses in-region entities near the boundary.
+            if (!ctx.Region.LocalRect.Intersects(localExtents)) return;
+
+            if (IsSourceCandidate(ctx, tr, entity, localExtents))
             {
                 ctx.SourceHandles.Add(SafeHandle(entity));
                 ctx.SourceFingerprints.Add(EntityFingerprints.Of(entity));
@@ -136,8 +162,49 @@ namespace OcrCad.HostBridge
             ProcessEntity(ctx, tr, entity, AcGe.Matrix3d.Identity, 0);
         }
 
-        private void ProcessEntity(CaptureContext ctx, AcDb.Transaction tr, AcDb.Entity entity, AcGe.Matrix3d xform, int depth)
+        private void ProcessEntity(CaptureContext ctx, AcDb.Transaction tr, AcDb.Entity entity, AcGe.Matrix3d xform, int depth, bool addTextOccluders = true)
         {
+            if (entity == null) return;
+
+            if (IsTextEntity(entity))
+            {
+                if (addTextOccluders)
+                {
+                    Rect2 textExtents;
+                    if (TryGetExtents(entity, out textExtents)) AddEntityOccluder(ctx, entity, xform, textExtents);
+                }
+                return;
+            }
+
+            if (entity is AcDb.RasterImage)
+            {
+                Rect2 imageExtents;
+                if (TryGetExtents(entity, out imageExtents)) AddEntityOccluder(ctx, entity, xform, imageExtents);
+                string label = entity is AcDb.Wipeout ? "Wipeout" : "Raster image";
+                ctx.Scene.AddWarning(label + " captured as occluder (handle " + SafeHandle(entity) + ")");
+                return;
+            }
+
+            if (entity is AcDb.Dimension dimension)
+            {
+                ExpandDimension(ctx, tr, dimension, xform, depth);
+                return;
+            }
+
+            if (entity is AcDb.MLeader mleader)
+            {
+                Rect2 mleaderExtents;
+                if (TryGetExtents(entity, out mleaderExtents)) AddEntityOccluder(ctx, mleader, xform, mleaderExtents);
+                ctx.Scene.AddWarning("MLeader captured as occluder only (handle " + SafeHandle(mleader) + ")");
+                return;
+            }
+
+            if (entity is AcDb.Leader leader)
+            {
+                AddLeader(ctx, leader, xform);
+                return;
+            }
+
             if (entity is AcDb.Line line)
             {
                 ctx.Scene.AddStroke(new[]
@@ -212,7 +279,7 @@ namespace OcrCad.HostBridge
 
             if (entity is AcDb.BlockReference blockRef)
             {
-                ExpandBlock(ctx, tr, blockRef, xform, depth);
+                ExpandBlock(ctx, tr, blockRef, xform, depth, addTextOccluders);
                 return;
             }
 
@@ -505,9 +572,6 @@ namespace OcrCad.HostBridge
             AcGe.Point3d center = ellipse.Center;
             double majorX = ellipse.MajorAxis.X, majorY = ellipse.MajorAxis.Y, majorZ = ellipse.MajorAxis.Z;
             double minorX = ellipse.MinorAxis.X, minorY = ellipse.MinorAxis.Y, minorZ = ellipse.MinorAxis.Z;
-            double majorRadius = ellipse.MajorRadius;
-            double minorRadius = ellipse.MinorRadius;
-
             double start, end;
             _quirks.GetEllipseParameters(ellipse, out start, out end);
             double sweep = end - start;
@@ -515,6 +579,8 @@ namespace OcrCad.HostBridge
             bool full = Math.Abs(sweep - Math.PI * 2.0) < 1e-6;
             int segments = ClampInt((int)Math.Ceiling(sweep / (Math.PI / 24.0)), 24, 256);
 
+            // ZWCAD MajorAxis / MinorAxis are center-to-axis-endpoint vectors whose lengths already
+            // equal MajorRadius / MinorRadius; do not multiply them by the radii again.
             var points = new List<Pt2>(segments + 1);
             int last = full ? segments - 1 : segments;
             for (int k = 0; k <= last; k++)
@@ -523,66 +589,182 @@ namespace OcrCad.HostBridge
                 double cos = Math.Cos(t);
                 double sin = Math.Sin(t);
                 var local = new AcGe.Point3d(
-                    center.X + majorX * majorRadius * cos + minorX * minorRadius * sin,
-                    center.Y + majorY * majorRadius * cos + minorY * minorRadius * sin,
-                    center.Z + majorZ * majorRadius * cos + minorZ * minorRadius * sin);
+                    center.X + majorX * cos + minorX * sin,
+                    center.Y + majorY * cos + minorY * sin,
+                    center.Z + majorZ * cos + minorZ * sin);
                 points.Add(ctx.Map(local.TransformBy(xform)));
             }
 
             ctx.Scene.AddStroke(points, full);
         }
 
-        private void ExpandBlock(CaptureContext ctx, AcDb.Transaction tr, AcDb.BlockReference blockRef, AcGe.Matrix3d parentXform, int depth)
+        private void ExpandBlock(CaptureContext ctx, AcDb.Transaction tr, AcDb.BlockReference blockRef, AcGe.Matrix3d parentXform, int depth, bool addTextOccluders = true)
+        {
+            // Attached attributes are displayed editable text and therefore act as occluders.
+            try
+            {
+                if (addTextOccluders)
+                foreach (AcDb.ObjectId attributeId in blockRef.AttributeCollection)
+                {
+                    var attribute = tr.GetObject(attributeId, AcDb.OpenMode.ForRead) as AcDb.AttributeReference;
+                    if (attribute == null || attribute.Invisible) continue;
+                    if (!IsVisibleInDrawing(tr, attribute, true)) continue;
+                    Rect2 attributeExtents;
+                    if (TryGetExtents(attribute, out attributeExtents))
+                    {
+                        AddEntityOccluder(ctx, attribute, parentXform, attributeExtents);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ctx.Scene.AddWarning("Block attributes unavailable (handle " + SafeHandle(blockRef) + "): " + ex.Message);
+            }
+
+            // Row-vector convention: inner block transform first, then the parent transform.
+            AcGe.Matrix3d xform = blockRef.BlockTransform * parentXform;
+            ExpandBlockRecord(ctx, tr, blockRef.BlockTableRecord, xform, depth, "Block", SafeHandle(blockRef), addTextOccluders);
+        }
+
+        private void ExpandDimension(CaptureContext ctx, AcDb.Transaction tr, AcDb.Dimension dimension, AcGe.Matrix3d parentXform, int depth)
+        {
+            try
+            {
+                AcDb.ObjectId blockId = dimension.DimBlockId;
+                if (blockId.IsNull || !blockId.IsValid)
+                {
+                    ctx.Scene.AddWarning("Dimension block unavailable (handle " + SafeHandle(dimension) + ")");
+                    return;
+                }
+
+                // Anonymous dimension block geometry is stored in the dimension's owner space.
+                // Dimension text inside *D blocks is never rendered as vector strokes, so do not paint
+                // white occluders over its box (that would only erase overlapping strokes beneath it).
+                ExpandBlockRecord(ctx, tr, blockId, parentXform, depth, "Dimension", SafeHandle(dimension), false);
+            }
+            catch (Exception ex)
+            {
+                ctx.Scene.AddWarning("Dimension geometry unavailable (handle " + SafeHandle(dimension) + "): " + ex.Message);
+            }
+        }
+
+        private void ExpandBlockRecord(
+            CaptureContext ctx,
+            AcDb.Transaction tr,
+            AcDb.ObjectId blockId,
+            AcGe.Matrix3d xform,
+            int depth,
+            string ownerKind,
+            string ownerHandle,
+            bool addTextOccluders = true)
         {
             if (depth >= MaxBlockDepth)
             {
-                ctx.Scene.AddWarning("Block nesting too deep (handle " + SafeHandle(blockRef) + ")");
+                ctx.Scene.AddWarning(ownerKind + " nesting too deep (handle " + ownerHandle + ")");
                 return;
             }
 
             AcDb.BlockTableRecord definition;
             try
             {
-                definition = (AcDb.BlockTableRecord)tr.GetObject(blockRef.BlockTableRecord, AcDb.OpenMode.ForRead);
+                definition = tr.GetObject(blockId, AcDb.OpenMode.ForRead) as AcDb.BlockTableRecord;
             }
             catch (Exception ex)
             {
-                ctx.Scene.AddWarning("Block definition unavailable (handle " + SafeHandle(blockRef) + "): " + ex.Message);
+                ctx.Scene.AddWarning(ownerKind + " definition unavailable (handle " + ownerHandle + "): " + ex.Message);
                 return;
             }
 
+            if (definition == null) return;
             if (definition.IsFromExternalReference)
             {
                 ctx.Scene.AddWarning("Xref block skipped: " + definition.Name);
                 return;
             }
 
-            // Row-vector convention: inner block transform first, then the parent transform.
-            AcGe.Matrix3d xform = blockRef.BlockTransform * parentXform;
-
+            // Anonymous dimension blocks live in the same coordinate space as their dimension, so
+            // their children are already in the owner space; block references use the accumulated
+            // transform computed by ExpandBlock.
             foreach (AcDb.ObjectId id in definition)
             {
                 AcDb.Entity child = tr.GetObject(id, AcDb.OpenMode.ForRead) as AcDb.Entity;
                 if (child == null) continue;
-                ProcessEntity(ctx, tr, child, xform, depth + 1);
+                if (!IsVisibleInDrawing(tr, child, true)) continue;
+                ProcessEntity(ctx, tr, child, xform, depth + 1, addTextOccluders);
+            }
+        }
+
+        private void AddLeader(CaptureContext ctx, AcDb.Leader leader, AcGe.Matrix3d xform)
+        {
+            try
+            {
+                double lo = leader.StartParam;
+                double hi = leader.EndParam;
+                if (!(hi > lo)) return;
+
+                int segments = ClampInt(Math.Max(16, leader.NumVertices * 16), 16, MaxArcSegments);
+                var points = new List<Pt2>(segments + 1);
+                for (int k = 0; k <= segments; k++)
+                {
+                    double t = lo + (hi - lo) * k / segments;
+                    points.Add(ctx.Map(leader.GetPointAtParameter(t).TransformBy(xform)));
+                }
+
+                ctx.Scene.AddStroke(points);
+            }
+            catch (Exception ex)
+            {
+                ctx.Scene.AddWarning("Leader not captured (handle " + SafeHandle(leader) + "): " + ex.Message);
             }
         }
 
         private static bool IsTextEntity(AcDb.Entity entity)
         {
-            return entity is AcDb.DBText || entity is AcDb.MText;
+            return entity is AcDb.DBText || entity is AcDb.MText || entity is AcDb.AttributeReference;
         }
 
-        private bool IsSourceCandidate(CaptureContext ctx, AcDb.Transaction tr, AcDb.Entity entity, Rect2 extents)
+        private static bool IsVisibleInDrawing(AcDb.Transaction tr, AcDb.Entity entity, bool insideBlock)
         {
-            if (!ctx.WcsBounds.ContainsRect(extents, 1e-6)) return false;
+            if (entity == null) return false;
+            try
+            {
+                if (!entity.Visible) return false;
+            }
+            catch
+            {
+                // Visible is optional on some proxy entities; layer state still applies.
+            }
+
+            try
+            {
+                string layer = entity.Layer;
+                if (insideBlock && string.Equals(layer, "0", StringComparison.Ordinal)) return true;
+                var layerRecord = tr.GetObject(entity.LayerId, AcDb.OpenMode.ForRead) as AcDb.LayerTableRecord;
+                if (layerRecord == null) return true;
+                return !layerRecord.IsOff && !layerRecord.IsFrozen;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private bool IsSourceCandidate(CaptureContext ctx, AcDb.Transaction tr, AcDb.Entity entity, Rect2 localExtents)
+        {
+            if (!ctx.Region.LocalRect.ContainsRect(localExtents, 1e-6)) return false;
+            if (entity is AcDb.RasterImage || entity is AcDb.Dimension || entity is AcDb.MLeader || entity is AcDb.Leader)
+            {
+                return false;
+            }
+
             try
             {
                 string layer = entity.Layer;
                 if (string.Equals(layer, ctx.TargetLayer, StringComparison.OrdinalIgnoreCase)) return false;
 
-                var layerRecord = (AcDb.LayerTableRecord)tr.GetObject(entity.LayerId, AcDb.OpenMode.ForRead);
-                if (layerRecord.IsLocked) return false;
+                var layerRecord = tr.GetObject(entity.LayerId, AcDb.OpenMode.ForRead) as AcDb.LayerTableRecord;
+                if (layerRecord == null) return false;
+                if (layerRecord.IsLocked || layerRecord.IsOff || layerRecord.IsFrozen) return false;
                 return true;
             }
             catch
@@ -606,11 +788,86 @@ namespace OcrCad.HostBridge
             }
         }
 
-        private static void AddOccluder(CaptureContext ctx, Rect2 wcsExtents)
+        private static Rect2 MapWcsRect(CaptureContext ctx, Rect2 wcsExtents, AcGe.Matrix3d xform)
         {
-            Pt2 a = ctx.Map(new AcGe.Point3d(wcsExtents.MinX, wcsExtents.MinY, ctx.PlaneZ));
-            Pt2 b = ctx.Map(new AcGe.Point3d(wcsExtents.MaxX, wcsExtents.MaxY, ctx.PlaneZ));
-            Rect2 clipped = Rect2.FromPoints(a, b).Intersect(ctx.Region.LocalRect);
+            var corners = new[]
+            {
+                new AcGe.Point3d(wcsExtents.MinX, wcsExtents.MinY, ctx.PlaneZ),
+                new AcGe.Point3d(wcsExtents.MaxX, wcsExtents.MinY, ctx.PlaneZ),
+                new AcGe.Point3d(wcsExtents.MaxX, wcsExtents.MaxY, ctx.PlaneZ),
+                new AcGe.Point3d(wcsExtents.MinX, wcsExtents.MaxY, ctx.PlaneZ)
+            };
+            var mapped = new Pt2[4];
+            for (int i = 0; i < 4; i++) mapped[i] = ctx.Map(corners[i].TransformBy(xform));
+            return Rect2.FromPoints(mapped);
+        }
+
+        private static void AddEntityOccluder(CaptureContext ctx, AcDb.Entity entity, AcGe.Matrix3d xform, Rect2 wcsExtents)
+        {
+            Rect2 localExtents;
+            if (TryGetLocalExtents(ctx, entity, xform, wcsExtents, out localExtents)) AddOccluder(ctx, localExtents);
+        }
+
+        /// <summary>
+        /// Exact region-local UCS box of an entity (through its block transform chain, if any).
+        /// When the UCS or the transform chain is rotated, the box of a transformed copy is used;
+        /// mapping the WCS AABB corners would overestimate it and misclassify entities near the
+        /// region boundary. Falls back to the WCS box mapping when a transformed copy is unavailable.
+        /// </summary>
+        private static bool TryGetLocalExtents(CaptureContext ctx, AcDb.Entity entity, AcGe.Matrix3d xform, Rect2 wcsExtents, out Rect2 localExtents)
+        {
+            if (ctx.RotatedUcs || HasRotation(xform))
+            {
+                AcDb.Entity copy = null;
+                try
+                {
+                    // Row-vector convention: apply the block transform first, then WCS -> UCS.
+                    copy = entity.GetTransformedCopy(xform * ctx.InverseUcs) as AcDb.Entity;
+                    if (copy != null)
+                    {
+                        var extents = copy.GeometricExtents;
+                        var box = new Rect2(
+                            extents.MinPoint.X - ctx.Region.UcsMin.X,
+                            extents.MinPoint.Y - ctx.Region.UcsMin.Y,
+                            extents.MaxPoint.X - ctx.Region.UcsMin.X,
+                            extents.MaxPoint.Y - ctx.Region.UcsMin.Y);
+                        if (!box.IsEmpty)
+                        {
+                            localExtents = box;
+                            return true;
+                        }
+                    }
+                }
+                catch
+                {
+                    // fall back to mapping the WCS box below
+                }
+                finally
+                {
+                    if (copy != null)
+                    {
+                        try { copy.Dispose(); }
+                        catch { }
+                    }
+                }
+            }
+
+            localExtents = MapWcsRect(ctx, wcsExtents, xform);
+            return true;
+        }
+
+        private static bool HasRotation(AcGe.Matrix3d matrix)
+        {
+            AcGe.Point3d origin = new AcGe.Point3d(0, 0, 0).TransformBy(matrix);
+            AcGe.Point3d ex = new AcGe.Point3d(1, 0, 0).TransformBy(matrix);
+            double dx = ex.X - origin.X;
+            double dy = ex.Y - origin.Y;
+            return Math.Abs(dy) > 1e-9 || Math.Abs(dx - 1.0) > 1e-9;
+        }
+
+        private static void AddOccluder(CaptureContext ctx, Rect2 localRect)
+        {
+            Rect2 clipped = localRect.Intersect(ctx.Region.LocalRect);
             ctx.Scene.AddOccluder(clipped);
         }
 
@@ -661,10 +918,12 @@ namespace OcrCad.HostBridge
             public Scene Scene;
             public Func<AcGe.Point3d, Pt2> Map;
             public double PlaneZ;
+            public AcGe.Matrix3d InverseUcs;
+            public bool RotatedUcs;
+            public Rect2 WcsBounds;
             public List<string> SourceHandles;
             public List<string> SourceFingerprints;
             public string TargetLayer;
-            public Rect2 WcsBounds;
         }
     }
 }

@@ -94,6 +94,105 @@ namespace OcrCad.Worker.Tests
         }
 
         [Fact]
+        public void RapidOcrEngine_DetectorBox_IsTightenedToStrokeInk()
+        {
+            using (SKBitmap bitmap = RenderText("To upstream 87L", 1000, 200, 90, "Arial"))
+            {
+                double inkMinX = double.MaxValue, inkMinY = double.MaxValue, inkMaxX = double.MinValue, inkMaxY = double.MinValue;
+                for (int y = 0; y < bitmap.Height; y++)
+                {
+                    for (int x = 0; x < bitmap.Width; x++)
+                    {
+                        if (bitmap.GetPixel(x, y).Red >= 128) continue;
+                        if (x < inkMinX) inkMinX = x;
+                        if (x > inkMaxX) inkMaxX = x;
+                        if (y < inkMinY) inkMinY = y;
+                        if (y > inkMaxY) inkMaxY = y;
+                    }
+                }
+
+                double inkW = inkMaxX - inkMinX;
+                double inkH = inkMaxY - inkMinY;
+
+                using (PreprocessResult prep = Preprocessor.Run(bitmap, 60))
+                using (var engine = new RapidOcrEngine())
+                {
+                    OcrEngineResult result = engine.Recognize(prep.OcrBitmap);
+                    Assert.Single(result.Boxes);
+                    OcrDetectedBox box = result.Boxes[0];
+
+                    double[] raw = prep.Transform.InverseQuad(box.QuadXy);
+                    double rawH = BoundsHeight(raw);
+                    var components = PixelMask.FromBitmap(prep.OcrBitmap).FindComponents();
+                    double[] tight = prep.Transform.InverseQuad(InkBoxRefiner.Tighten(box.QuadXy, components, Preprocessor.StrokeHardeningRadius(60)));
+                    double tightW = BoundsWidth(tight);
+                    double tightH = BoundsHeight(tight);
+
+                    Assert.True(rawH / inkH > 1.3, "detector box should be inflated before tightening: rawH=" + rawH + " inkH=" + inkH);
+                    Assert.InRange(tightW / inkW, 0.9, 1.15);
+                    Assert.InRange(tightH / inkH, 0.9, 1.15);
+                }
+            }
+        }
+
+        private static double BoundsWidth(double[] quad)
+        {
+            double min = Math.Min(Math.Min(quad[0], quad[2]), Math.Min(quad[4], quad[6]));
+            double max = Math.Max(Math.Max(quad[0], quad[2]), Math.Max(quad[4], quad[6]));
+            return max - min;
+        }
+
+        private static double BoundsHeight(double[] quad)
+        {
+            double min = Math.Min(Math.Min(quad[1], quad[3]), Math.Min(quad[5], quad[7]));
+            double max = Math.Max(Math.Max(quad[1], quad[3]), Math.Max(quad[5], quad[7]));
+            return max - min;
+        }
+
+        [Fact]
+        public void Rotated90Degrees_InverseQuadPreservesVerticalReadingEdge()
+        {
+            using (var bitmap = new SKBitmap(new SKImageInfo(520, 520, SKColorType.Bgra8888, SKAlphaType.Opaque)))
+            {
+                using (var canvas = new SKCanvas(bitmap))
+                using (var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true })
+                using (var font = new SKFont(SKTypeface.FromFamilyName("Arial"), 80))
+                {
+                    canvas.Clear(SKColors.White);
+                    canvas.Translate(260, 260);
+                    canvas.RotateDegrees(90);
+                    canvas.DrawText("HELLO", -150, 30, SKTextAlign.Left, font, paint);
+                    canvas.Flush();
+                }
+
+                using (PreprocessResult prep = Preprocessor.Run(bitmap, 60))
+                {
+                    Assert.Equal(90, prep.AxisRotation);
+                    using (var engine = new RapidOcrEngine())
+                    {
+                        OcrEngineResult result = engine.Recognize(prep.OcrBitmap);
+                        OcrDetectedBox hello = null;
+                        foreach (OcrDetectedBox box in result.Boxes)
+                        {
+                            if (box.Text != null && box.Text.ToUpperInvariant().Contains("HELLO")) hello = box;
+                        }
+
+                        Assert.True(hello != null, "rotated OCR did not return HELLO");
+                        double[] original = prep.Transform.InverseQuad(hello.QuadXy);
+                        double dx = original[2] - original[0];
+                        double dy = original[3] - original[1];
+                        double along = Math.Sqrt(dx * dx + dy * dy);
+                        double ax = original[6] - original[0];
+                        double ay = original[7] - original[1];
+                        double across = Math.Sqrt(ax * ax + ay * ay);
+                        Assert.True(Math.Abs(dy) > Math.Abs(dx), "reading edge must be vertical: dx=" + dx + " dy=" + dy);
+                        Assert.True(along > across, "edge 0->1 must stay the long reading edge");
+                    }
+                }
+            }
+        }
+
+        [Fact]
         public void TesseractEngine_ParsesLineLevelTsv()
         {
             const string tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"

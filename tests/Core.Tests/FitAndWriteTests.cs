@@ -187,6 +187,121 @@ namespace OcrCad.Core.Tests
         }
 
         [Fact]
+        public void VerticalMText_UsesParagraphBreakMarkers()
+        {
+            TextBlock block = Block("中文测", 20, 12, 8, 18, 0, TextBlockKind.UprightColumn);
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 18), 8, 6, 0.0));
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 12), 8, 6, 0.0));
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 6), 8, 6, 0.0));
+
+            FitOptions options = Options();
+            options.AllowVerticalMText = true;
+            options.VerticalMode = "mtextVertical";
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock> { block }, 20, 20, options);
+
+            Assert.Single(plan.Units);
+            Assert.True(plan.Units[0].Spec.UseMText);
+            Assert.Equal("中\\P文\\P测", plan.Units[0].Spec.Text);
+        }
+
+        [Fact]
+        public void VerticalMText_EscapesLiteralBackslashes()
+        {
+            TextBlock block = Block("A\\B", 20, 12, 8, 18, 0, TextBlockKind.UprightColumn);
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 18), 8, 6, 0.0));
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 12), 8, 6, 0.0));
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 6), 8, 6, 0.0));
+
+            FitOptions options = Options();
+            options.AllowVerticalMText = true;
+            options.VerticalMode = "mtextVertical";
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock> { block }, 20, 20, options);
+
+            Assert.Single(plan.Units);
+            Assert.True(plan.Units[0].Spec.UseMText);
+            Assert.Equal("A\\P\\\\\\PB", plan.Units[0].Spec.Text);
+        }
+
+        [Fact]
+        public void Planner_AssignsChineseAndEnglishStylesByScript()
+        {
+            var blocks = new List<TextBlock>
+            {
+                Block("NOTE 123", 20, 10, 20, 8),
+                Block("中文测试", 20, 22, 20, 8),
+                Block("Φ25", 20, 34, 10, 8),
+                Block("2.5㎡", 20, 46, 16, 8)
+            };
+            FitPlan plan = FitPlanner.Plan(blocks, 60, 60, Options());
+
+            Assert.Equal(4, plan.Units.Count);
+            Assert.Equal("OCR_STYLE_EN", plan.Units[0].Spec.TextStyle);
+            Assert.Equal("ttf-arial", plan.Units[0].Spec.TextStylePreset);
+            Assert.Equal("OCR_STYLE", plan.Units[1].Spec.TextStyle);
+            Assert.Equal("ttf-simsun", plan.Units[1].Spec.TextStylePreset);
+            Assert.Equal("OCR_STYLE_EN", plan.Units[2].Spec.TextStyle);
+            Assert.Equal("OCR_STYLE", plan.Units[3].Spec.TextStyle);
+            Assert.Equal("ttf-simsun", plan.Units[3].Spec.TextStylePreset);
+        }
+
+        [Fact]
+        public void Planner_UsesConfiguredEnglishAndChineseStyles()
+        {
+            FitOptions options = Options();
+            options.TextStyle = "ZH_STYLE";
+            options.TextStylePreset = "shx-gb";
+            options.TextStyleEn = "EN_STYLE";
+            options.TextStylePresetEn = "shx-simplex";
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock>
+            {
+                Block("ABC", 20, 10, 20, 8),
+                Block("中文", 20, 22, 20, 8)
+            }, 60, 60, options);
+
+            Assert.Equal("EN_STYLE", plan.Units[0].Spec.TextStyle);
+            Assert.Equal("shx-simplex", plan.Units[0].Spec.TextStylePreset);
+            Assert.Equal("ZH_STYLE", plan.Units[1].Spec.TextStyle);
+            Assert.Equal("shx-gb", plan.Units[1].Spec.TextStylePreset);
+        }
+
+        [Fact]
+        public void UprightColumn_MixedScripts_AssignStylesPerGlyph()
+        {
+            TextBlock block = Block("中A", 20, 12, 8, 12, 0, TextBlockKind.UprightColumn);
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 15), 8, 6, 0.0));
+            block.MemberBoxes.Add(new OrientedRect(new Pt2(20, 9), 8, 6, 0.0));
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock> { block }, 20, 20, Options());
+
+            Assert.Equal(2, plan.Units.Count);
+            Assert.Equal("中", plan.Units[0].Spec.Text);
+            Assert.Equal("OCR_STYLE", plan.Units[0].Spec.TextStyle);
+            Assert.Equal("A", plan.Units[1].Spec.Text);
+            Assert.Equal("OCR_STYLE_EN", plan.Units[1].Spec.TextStyle);
+        }
+
+        [Fact]
+        public void HorizontalTextWithLiteralParagraphMarker_StaysPlainText()
+        {
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock> { Block("C:\\Program", 30, 8, 40, 10) }, 60, 16, Options());
+
+            Assert.Single(plan.Units);
+            Assert.False(plan.Units[0].Spec.UseMText);
+            Assert.Equal("C:\\Program", plan.Units[0].Spec.Text);
+        }
+
+        [Fact]
+        public void HorizontalMText_EscapesLiteralParagraphMarkerAndKeepsStack()
+        {
+            TextBlock block = Block("Φ25\\S+0.02^-0.01; C:\\Path", 30, 8, 40, 10);
+            block.UseMText = true;
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock> { block }, 60, 16, Options());
+
+            Assert.Single(plan.Units);
+            Assert.True(plan.Units[0].Spec.UseMText);
+            Assert.Equal("Φ25\\S+0.02^-0.01; C:\\\\Path", plan.Units[0].Spec.Text);
+        }
+
+        [Fact]
         public void StackedToleranceBlock_UsesMText()
         {
             var host = new InMemoryHost();
@@ -201,6 +316,163 @@ namespace OcrCad.Core.Tests
             Assert.True(host.EmittedSpecs[0].UseMText);
             Assert.Contains("\\S+0.02^-0.01;", host.EmittedSpecs[0].Text);
             Assert.True(report.WithinTolerance);
+        }
+
+        [Fact]
+        public void Solver_DoesNotOverCompressWidthFactor_WhenFontIsWiderThanInkBox()
+        {
+            var host = new InMemoryHost { SimulatedInkRatio = 0.85, SimulatedWidthRatio = 2.0 };
+            RegionContext region = MakeRegion(100, 20);
+            FitReport report = Execute(host, region, new List<TextBlock> { Block("NOTE", 40, 10, 30, 8) });
+
+            Assert.Equal(1, report.EntityCount);
+            Assert.True(report.WidthLimited);
+            Assert.False(report.WithinTolerance);
+            Assert.Equal("readback", report.Verified);
+            Assert.Equal(1, report.FitRounds);
+            Assert.Equal(0.75, host.SimulatedEntities[0].CurrentWidthFactor, 6);
+            Assert.True(report.DeviationV <= report.ToleranceV);
+            Assert.True(report.DeviationU > report.ToleranceU);
+            Assert.Contains(report.Notes, n => n.Contains("Width factor clamped"));
+        }
+
+        [Fact]
+        public void Solver_MinWidthFactorOne_KeepsNaturalWidth()
+        {
+            var host = new InMemoryHost { SimulatedInkRatio = 0.85, SimulatedWidthRatio = 2.0 };
+            RegionContext region = MakeRegion(100, 20);
+            FitOptions options = Options();
+            options.MinWidthFactor = 1.0;
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock> { Block("NOTE", 40, 10, 30, 8) }, region.WidthUcs, region.HeightUcs, options);
+            var solver = new FitSolver(host.TextEmitter, host.ExtentsProbe, NullLog.Instance);
+            FitReport report = solver.Execute(plan, new EmitOptions
+            {
+                Region = region,
+                Layer = "OCR_TEXT",
+                TextStyle = "OCR_STYLE",
+                UcsRotationRad = region.UcsRotationRad
+            }, region, options);
+
+            Assert.True(report.WidthLimited);
+            Assert.Equal(1.0, host.SimulatedEntities[0].CurrentWidthFactor, 6);
+            Assert.True(report.DeviationV <= report.ToleranceV);
+        }
+
+        [Fact]
+        public void Solver_UsesBatchSweepsAndAdjustments_WhenProbeSupportsThem()
+        {
+            var host = new InMemoryHost { SimulatedInkRatio = 0.72 };
+            RegionContext region = MakeRegion(100, 20);
+            var probe = new BatchExtentsProbe(host.ExtentsProbe);
+            FitReport report = Execute(host, region, new List<TextBlock> { Block("NOTE", 40, 10, 30, 8) }, probe);
+
+            Assert.True(report.WithinTolerance);
+            Assert.Equal("readback", report.Verified);
+            Assert.True(probe.SweepCalls >= 2);
+            Assert.Equal(probe.SweepCalls, probe.EndSweepCalls);
+            Assert.True(probe.AdjustManyCalls >= 1);
+            Assert.Equal(0, probe.SingleAdjustCalls);
+        }
+
+        private sealed class BatchExtentsProbe : IExtentsProbe, IExtentsProbeBatch
+        {
+            private readonly IExtentsProbe _inner;
+
+            public BatchExtentsProbe(IExtentsProbe inner) { _inner = inner; }
+            public int SweepCalls { get; private set; }
+            public int EndSweepCalls { get; private set; }
+            public int AdjustManyCalls { get; private set; }
+            public int SingleAdjustCalls { get; private set; }
+
+            public void BeginSweep(RegionContext region) { SweepCalls++; }
+            public void EndSweep() { EndSweepCalls++; }
+
+            public ExtentsBox Measure(EntityRef entity, RegionContext region)
+            {
+                return _inner.Measure(entity, region);
+            }
+
+            public void Adjust(EntityRef entity, FitAdjustment adjustment)
+            {
+                SingleAdjustCalls++;
+                _inner.Adjust(entity, adjustment);
+            }
+
+            public bool RejectAdjustments { get; set; }
+
+            public IReadOnlyList<bool> AdjustMany(IReadOnlyList<EntityRef> entities, IReadOnlyList<FitAdjustment> adjustments)
+            {
+                AdjustManyCalls++;
+                var results = new List<bool>();
+                for (int i = 0; i < entities.Count && i < adjustments.Count; i++)
+                {
+                    if (RejectAdjustments)
+                    {
+                        results.Add(false);
+                        continue;
+                    }
+
+                    _inner.Adjust(entities[i], adjustments[i]);
+                    results.Add(true);
+                }
+                return results;
+            }
+        }
+
+        [Fact]
+        public void Solver_ReadbackLostAfterAdjustment_KeepsLastMeasuredDeviationInsteadOfAnalyticZero()
+        {
+            var host = new InMemoryHost { SimulatedInkRatio = 0.60 };
+            RegionContext region = MakeRegion(100, 20);
+            var probe = new LosesReadbackAfterAdjustProbe(host.ExtentsProbe);
+
+            FitReport report = Execute(host, region, new List<TextBlock> { Block("NOTE", 40, 10, 30, 8) }, probe);
+
+            Assert.True(report.FitRounds >= 1);
+            Assert.Equal("readback", report.Verified);
+            Assert.False(report.WithinTolerance);
+            Assert.True(report.DeviationV > report.ToleranceV);
+            Assert.Contains(report.Notes, n => n.Contains("last successful measurement"));
+        }
+
+        [Fact]
+        public void Solver_RejectedBatchAdjustments_DoNotUpdateBaselineAndReportRealDeviation()
+        {
+            var host = new InMemoryHost { SimulatedInkRatio = 0.60 };
+            RegionContext region = MakeRegion(100, 20);
+            var probe = new BatchExtentsProbe(host.ExtentsProbe) { RejectAdjustments = true };
+            FitOptions options = Options();
+            FitPlan plan = FitPlanner.Plan(new List<TextBlock> { Block("NOTE", 40, 10, 30, 8) }, region.WidthUcs, region.HeightUcs, options);
+            double initialHeight = plan.Units[0].Spec.InitialHeight;
+
+            var solver = new FitSolver(host.TextEmitter, probe, NullLog.Instance);
+            FitReport report = solver.Execute(plan, new EmitOptions { Region = region, Layer = "OCR_TEXT", TextStyle = "OCR_STYLE" }, region, options);
+
+            Assert.Equal(initialHeight, plan.Units[0].Spec.InitialHeight, 9);
+            Assert.Equal("readback", report.Verified);
+            Assert.False(report.WithinTolerance);
+            Assert.True(report.DeviationV > report.ToleranceV);
+            Assert.True(probe.SingleAdjustCalls == 0);
+            Assert.Contains(report.Notes, n => n.Contains("No fit adjustments were applied"));
+        }
+
+        private sealed class LosesReadbackAfterAdjustProbe : IExtentsProbe
+        {
+            private readonly IExtentsProbe _inner;
+            private bool _adjusted;
+
+            public LosesReadbackAfterAdjustProbe(IExtentsProbe inner) { _inner = inner; }
+
+            public ExtentsBox Measure(EntityRef entity, RegionContext region)
+            {
+                return _adjusted ? new ExtentsBox { Valid = false } : _inner.Measure(entity, region);
+            }
+
+            public void Adjust(EntityRef entity, FitAdjustment adjustment)
+            {
+                _inner.Adjust(entity, adjustment);
+                _adjusted = true;
+            }
         }
 
         [Fact]

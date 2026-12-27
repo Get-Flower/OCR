@@ -183,12 +183,26 @@ namespace OcrCad.Worker
                 engine = result.Engine;
                 for (int i = 0; i < result.Warnings.Count; i++) warnings.Add(result.Warnings[i]);
 
+                // Detector boxes are expanded by the unclip step (typically ~1.5x the ink height), so
+                // tighten each box to the actual stroke ink before mapping it back; otherwise the
+                // written text comes out much larger than the original strokes.
+                List<PixelMask.Component> inkComponents = null;
+                int hardeningShrink = 0;
+                if (result.Boxes.Count > 0 && prep.OcrBitmap != null)
+                {
+                    inkComponents = PixelMask.FromBitmap(prep.OcrBitmap).FindComponents();
+                    hardeningShrink = Preprocessor.StrokeHardeningRadius(glyphMedianPx);
+                }
+
                 int w = bitmap.Width;
                 int h = bitmap.Height;
                 for (int i = 0; i < result.Boxes.Count; i++)
                 {
                     OcrDetectedBox box = result.Boxes[i];
-                    double[] original = prep.Transform.InverseQuad(box.QuadXy);
+                    double[] quad = inkComponents != null
+                        ? InkBoxRefiner.Tighten(box.QuadXy, inkComponents, hardeningShrink)
+                        : box.QuadXy;
+                    double[] original = prep.Transform.InverseQuad(quad);
                     for (int p = 0; p < 4; p++)
                     {
                         original[p * 2] = Clamp(original[p * 2] + offsetX, 0, offsetX + w);
@@ -197,7 +211,11 @@ namespace OcrCad.Worker
 
                     boxes.Add(new OcrDetectedBox
                     {
-                        QuadXy = OcrQuadOrder.Normalize(original),
+                        // Preserve the detector's corner order (already normalized in the deskewed /
+                        // axis-rotated OCR bitmap): the inverse affine transform carries the reading
+                        // direction back, which re-normalizing by geometry would destroy for 90/270
+                        // degree lines.
+                        QuadXy = original,
                         Text = box.Text,
                         Score = box.Score
                     });

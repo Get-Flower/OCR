@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -26,6 +27,14 @@ namespace OcrCad.Worker.Preview
         private readonly Image _image;
         private readonly Grid _stage;
         private readonly ScrollViewer _scroll;
+        private readonly Grid _origStage;
+        private readonly Image _origImage;
+        private readonly ScrollViewer _origScroll;
+        private readonly Grid _origPane;
+        private readonly Grid _panes;
+        private readonly Border _divider;
+        private readonly ToggleButton _splitToggle;
+        private readonly TextBlock _legend;
         private readonly TextBlock _zoomLabel;
         private readonly double _pxW;
         private readonly double _pxH;
@@ -40,10 +49,13 @@ namespace OcrCad.Worker.Preview
         private TextBox _editBox;
         private bool _rebuilding;
         private bool _endingEdit;
+        private bool _split = true;
+        private bool _syncingScroll;
         private bool _dragging;
         private Point _dragStart;
         private double _dragH0;
         private double _dragV0;
+        private ScrollViewer _dragScroll;
 
         public PreviewResult Result { get; private set; }
 
@@ -70,9 +82,9 @@ namespace OcrCad.Worker.Preview
             OwnerHookEnabled = data.PreviewOwnerHook > 0.5;
 
             Title = data.Title;
-            Width = 1040;
-            Height = 720;
-            MinWidth = 720;
+            Width = 1320;
+            Height = 760;
+            MinWidth = 900;
             MinHeight = 480;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             Background = new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF2));
@@ -81,12 +93,28 @@ namespace OcrCad.Worker.Preview
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
 
-            var imageArea = new Grid { Background = Brushes.White, Margin = new Thickness(6) };
+            var imageArea = new Grid { Background = Brushes.White, Margin = new Thickness(0, 6, 6, 6) };
             imageArea.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
             imageArea.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             var bar = new DockPanel { LastChildFill = false };
             var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _splitToggle = new ToggleButton
+            {
+                Content = "左右对比",
+                Height = 24,
+                Padding = new Thickness(8, 0, 8, 0),
+                Margin = new Thickness(0, 0, 10, 0),
+                FontSize = 11,
+                IsChecked = _split,
+                ToolTip = "左：原图（无叠加）  右：写回预览；缩放与平移同步"
+            };
+            _splitToggle.Click += delegate
+            {
+                _split = _splitToggle.IsChecked == true;
+                ApplySplitLayout();
+            };
+            tools.Children.Add(_splitToggle);
             tools.Children.Add(MakeToolButton("适应高度", delegate { _fitMode = 1; ApplyFit(); }));
             tools.Children.Add(MakeToolButton("适应窗口", delegate { _fitMode = 2; ApplyFit(); }));
             tools.Children.Add(MakeToolButton("1:1", delegate { SetZoom(1.0); }));
@@ -104,15 +132,17 @@ namespace OcrCad.Worker.Preview
             DockPanel.SetDock(tools, Dock.Left);
             bar.Children.Add(tools);
 
-            var legend = new TextBlock
+            _legend = new TextBlock
             {
-                Text = "红字: 识别文字   绿框: 已采纳   橙框: 需确认   灰框: 不写回",
+                Text = "红字: 识别文字   绿框: 已采纳\n橙框: 需确认   灰框: 不写回",
                 FontSize = 11,
                 Foreground = Brushes.DimGray,
+                TextAlignment = TextAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            DockPanel.SetDock(legend, Dock.Right);
-            bar.Children.Add(legend);
+            DockPanel.SetDock(_legend, Dock.Right);
+            bar.Children.Add(_legend);
+            bar.SizeChanged += delegate { UpdateLegendVisibility(); };
             Grid.SetRow(bar, 0);
             imageArea.Children.Add(bar);
 
@@ -127,10 +157,6 @@ namespace OcrCad.Worker.Preview
             _overlay = new Canvas { IsHitTestVisible = true };
             _stage.Children.Add(_image);
             _stage.Children.Add(_overlay);
-            _stage.MouseLeftButtonDown += OnStageMouseDown;
-            _stage.MouseMove += OnStageMouseMove;
-            _stage.MouseLeftButtonUp += OnStageMouseUp;
-            _stage.LostMouseCapture += delegate { _dragging = false; };
 
             _scroll = new ScrollViewer
             {
@@ -142,14 +168,79 @@ namespace OcrCad.Worker.Preview
             };
             _scroll.SizeChanged += delegate
             {
+                UpdateLegendVisibility();
                 if (_fitMode != 0) ApplyFit();
             };
             _scroll.PreviewMouseWheel += OnWheel;
+            _scroll.ScrollChanged += delegate { SyncScroll(_scroll, _origScroll); };
+            AttachPan(_stage, _scroll);
             Grid.SetRow(_scroll, 1);
             imageArea.Children.Add(_scroll);
 
-            Grid.SetRow(imageArea, 0);
-            root.Children.Add(imageArea);
+            // Left pane: untouched source bitmap (no boxes, no red text) for side-by-side comparison.
+            _origPane = new Grid { Background = Brushes.White, Margin = new Thickness(6, 6, 0, 6) };
+            _origPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
+            _origPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            var origTitle = new TextBlock
+            {
+                Text = "原图（无叠加，供对照）",
+                FontSize = 11,
+                Foreground = Brushes.DimGray,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetRow(origTitle, 0);
+            _origPane.Children.Add(origTitle);
+
+            _origStage = new Grid
+            {
+                Background = Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                ClipToBounds = true
+            };
+            _origImage = new Image { Stretch = Stretch.Fill, Source = decoded };
+            _origStage.Children.Add(_origImage);
+
+            _origScroll = new ScrollViewer
+            {
+                Content = _origStage,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                CanContentScroll = false,
+                Background = Brushes.White
+            };
+            _origScroll.SizeChanged += delegate
+            {
+                if (_fitMode != 0) ApplyFit();
+            };
+            _origScroll.PreviewMouseWheel += OnWheel;
+            _origScroll.ScrollChanged += delegate { SyncScroll(_origScroll, _scroll); };
+            AttachPan(_origStage, _origScroll);
+            Grid.SetRow(_origScroll, 1);
+            _origPane.Children.Add(_origScroll);
+
+            _divider = new Border
+            {
+                Width = 1,
+                Margin = new Thickness(0, 6, 0, 6),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Background = new SolidColorBrush(Color.FromRgb(0xD0, 0xD0, 0xD0))
+            };
+
+            _panes = new Grid();
+            _panes.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _panes.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _panes.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(_origPane, 0);
+            _panes.Children.Add(_origPane);
+            Grid.SetColumn(_divider, 1);
+            _panes.Children.Add(_divider);
+            Grid.SetColumn(imageArea, 2);
+            _panes.Children.Add(imageArea);
+
+            Grid.SetRow(_panes, 0);
+            root.Children.Add(_panes);
 
             var footer = new Grid { Margin = new Thickness(6) };
             footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -167,7 +258,7 @@ namespace OcrCad.Worker.Preview
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var hint = new TextBlock
             {
-                Text = "ExactFit 将已采纳文本块的联合外接框对齐到框选矩形；源图形保持不变。",
+                Text = "写回文字按识别位置 1:1 尺寸生成（不随框选矩形拉伸）；源图形保持不变。",
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 16, 0),
                 Foreground = Brushes.DimGray
@@ -186,7 +277,7 @@ namespace OcrCad.Worker.Preview
 
             Content = root;
 
-            LayoutStage();
+            ApplySplitLayout();
             SourceInitialized += OnSourceInitialized;
             Loaded += delegate
             {
@@ -269,17 +360,80 @@ namespace OcrCad.Worker.Preview
             _image.Height = height;
             _overlay.Width = width;
             _overlay.Height = height;
-            _stage.HorizontalAlignment = _scroll.ActualWidth > width ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-            _stage.VerticalAlignment = _scroll.ActualHeight > height ? VerticalAlignment.Center : VerticalAlignment.Top;
+            _origStage.Width = width;
+            _origStage.Height = height;
+            _origImage.Width = width;
+            _origImage.Height = height;
+            AlignStage(_stage, _scroll, width, height);
+            AlignStage(_origStage, _origScroll, width, height);
             _zoomLabel.Text = Math.Round(_zoom * 100) + "%";
             RedrawOverlay();
         }
 
+        private static void AlignStage(Grid stage, ScrollViewer scroll, double width, double height)
+        {
+            stage.HorizontalAlignment = scroll.ActualWidth > width ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+            stage.VerticalAlignment = scroll.ActualHeight > height ? VerticalAlignment.Center : VerticalAlignment.Top;
+        }
+
+        private void ApplySplitLayout()
+        {
+            if (_editingIndex >= 0) CommitEdit();
+            bool split = _split;
+            _origPane.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
+            _divider.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
+            _panes.ColumnDefinitions[0].Width = split ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            _panes.ColumnDefinitions[1].Width = split ? new GridLength(7) : new GridLength(0);
+            _panes.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+            UpdateLegendVisibility();
+            if (_fitMode != 0) ApplyFit();
+            else LayoutStage();
+            if (split)
+            {
+                _syncingScroll = true;
+                try
+                {
+                    _origScroll.ScrollToHorizontalOffset(_scroll.HorizontalOffset);
+                    _origScroll.ScrollToVerticalOffset(_scroll.VerticalOffset);
+                }
+                finally
+                {
+                    _syncingScroll = false;
+                }
+            }
+        }
+
+        private void UpdateLegendVisibility()
+        {
+            if (_legend == null) return;
+            // Hide the legend when a split pane is too narrow to hold the toolbar and legend together.
+            _legend.Visibility = _split && _scroll != null && _scroll.ActualWidth > 10 && _scroll.ActualWidth < 560
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+        }
+
+        private void SyncScroll(ScrollViewer source, ScrollViewer target)
+        {
+            if (!_split || _syncingScroll) return;
+            _syncingScroll = true;
+            try
+            {
+                target.ScrollToHorizontalOffset(source.HorizontalOffset);
+                target.ScrollToVerticalOffset(source.VerticalOffset);
+            }
+            finally
+            {
+                _syncingScroll = false;
+            }
+        }
+
         private void OnWheel(object sender, MouseWheelEventArgs e)
         {
-            if (_pxW <= 0 || _pxH <= 0) return;
+            var scroll = sender as ScrollViewer;
+            if (scroll == null || _pxW <= 0 || _pxH <= 0) return;
             if (_editingIndex >= 0) CommitEdit();
-            Point cursorInStage = e.GetPosition(_stage);
+            Grid stage = scroll == _origScroll ? _origStage : _stage;
+            Point cursorInStage = e.GetPosition(stage);
             double imageX = cursorInStage.X / _zoom;
             double imageY = cursorInStage.Y / _zoom;
             double factor = e.Delta > 0 ? 1.25 : 0.8;
@@ -287,39 +441,51 @@ namespace OcrCad.Worker.Preview
             _zoom = Math.Max(0.05, Math.Min(8.0, _zoom * factor));
             LayoutStage();
 
-            Point cursorInScroll = e.GetPosition(_scroll);
+            Point cursorInScroll = e.GetPosition(scroll);
             double targetH = imageX * _zoom - cursorInScroll.X;
             double targetV = imageY * _zoom - cursorInScroll.Y;
             Dispatcher.BeginInvoke(new Action(delegate
             {
-                _scroll.ScrollToHorizontalOffset(targetH);
-                _scroll.ScrollToVerticalOffset(targetV);
+                scroll.ScrollToHorizontalOffset(targetH);
+                scroll.ScrollToVerticalOffset(targetV);
             }), DispatcherPriority.Loaded);
             e.Handled = true;
         }
 
-        private void OnStageMouseDown(object sender, MouseButtonEventArgs e)
+        private void AttachPan(FrameworkElement surface, ScrollViewer scroll)
         {
-            _dragging = true;
-            _dragStart = e.GetPosition(_scroll);
-            _dragH0 = _scroll.HorizontalOffset;
-            _dragV0 = _scroll.VerticalOffset;
-            _stage.CaptureMouse();
-            e.Handled = true;
-        }
-
-        private void OnStageMouseMove(object sender, MouseEventArgs e)
-        {
-            if (!_dragging) return;
-            Point current = e.GetPosition(_scroll);
-            _scroll.ScrollToHorizontalOffset(_dragH0 - (current.X - _dragStart.X));
-            _scroll.ScrollToVerticalOffset(_dragV0 - (current.Y - _dragStart.Y));
-        }
-
-        private void OnStageMouseUp(object sender, MouseButtonEventArgs e)
-        {
-            _dragging = false;
-            _stage.ReleaseMouseCapture();
+            surface.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e)
+            {
+                _dragScroll = scroll;
+                _dragging = true;
+                _dragStart = e.GetPosition(scroll);
+                _dragH0 = scroll.HorizontalOffset;
+                _dragV0 = scroll.VerticalOffset;
+                surface.CaptureMouse();
+                e.Handled = true;
+            };
+            surface.MouseMove += delegate(object sender, MouseEventArgs e)
+            {
+                if (!_dragging || _dragScroll != scroll) return;
+                Point current = e.GetPosition(scroll);
+                scroll.ScrollToHorizontalOffset(_dragH0 - (current.X - _dragStart.X));
+                scroll.ScrollToVerticalOffset(_dragV0 - (current.Y - _dragStart.Y));
+            };
+            surface.MouseLeftButtonUp += delegate
+            {
+                if (_dragScroll != scroll) return;
+                _dragging = false;
+                _dragScroll = null;
+                surface.ReleaseMouseCapture();
+            };
+            surface.LostMouseCapture += delegate
+            {
+                if (_dragScroll == scroll)
+                {
+                    _dragging = false;
+                    _dragScroll = null;
+                }
+            };
         }
 
         private static double PixelWidth(ImageSource source)

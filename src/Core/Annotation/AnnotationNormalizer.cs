@@ -75,15 +75,21 @@ namespace OcrCad.Core.Annotation
             return list;
         }
 
-        /// <summary>True when the text looks like a dimension token with common OCR letter/digit confusions.</summary>
+        /// <summary>True when the text looks like a dimension token that ApplyNumericContext would change.</summary>
         public static bool LooksNumericConfusable(string text)
         {
             string value = (text ?? "").Trim();
             if (value.Length < 2 || !RoleClassifier.ContainsDigit(value)) return false;
-            return Regex.IsMatch(value, @"^[Φφ□MR±+\-0-9\.×x°OlI\|SBZ HhKkGgFfNnPpSs]+$");
+            if (!Regex.IsMatch(value, @"^[Φφ□MR±+\-0-9\.×x°OlI\|SBZ HhKkGgFfNnPpSs]+$")) return false;
+            return !string.Equals(ApplyNumericContext(value), value, StringComparison.Ordinal);
         }
 
-        /// <summary>Common OCR confusions fixed only in numeric dimension contexts and only at low score.</summary>
+        /// <summary>
+        /// Common OCR confusions fixed only inside numeric runs (directly after a digit or after a
+        /// decimal point that follows a digit). Leading prefixes (SR50, B1) and trailing suffix letters
+        /// (10I steel section, 30S, 12B, 2Z) are never rewritten: non-O letters are rewritten only when
+        /// more digits follow inside the same numeric run.
+        /// </summary>
         public static string ApplyNumericContext(string text)
         {
             if (string.IsNullOrEmpty(text)) return text;
@@ -91,6 +97,12 @@ namespace OcrCad.Core.Annotation
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
+                if (!ShouldRewriteConfusable(text, i))
+                {
+                    sb.Append(c);
+                    continue;
+                }
+
                 switch (c)
                 {
                     case 'O':
@@ -118,6 +130,37 @@ namespace OcrCad.Core.Annotation
             }
 
             return sb.ToString();
+        }
+
+        private static bool IsConfusableLetter(char c)
+        {
+            return c == 'O' || c == 'o' || c == 'l' || c == 'I' || c == '|'
+                || c == 'S' || c == 'B' || c == 'Z';
+        }
+
+        private static bool InNumericRun(string text, int index)
+        {
+            if (index <= 0) return false;
+            char previous = text[index - 1];
+            if (previous >= '0' && previous <= '9') return true;
+            return previous == '.' && index >= 2 && text[index - 2] >= '0' && text[index - 2] <= '9';
+        }
+
+        private static bool ShouldRewriteConfusable(string text, int index)
+        {
+            char c = text[index];
+            if (!IsConfusableLetter(c) || !InNumericRun(text, index)) return false;
+            if (c == 'O' || c == 'o') return true;
+            return FollowedByDigit(text, index);
+        }
+
+        private static bool FollowedByDigit(string text, int index)
+        {
+            if (index + 1 < text.Length && text[index + 1] >= '0' && text[index + 1] <= '9') return true;
+            return index + 2 < text.Length
+                && text[index + 1] == '.'
+                && text[index + 2] >= '0'
+                && text[index + 2] <= '9';
         }
 
         private static void MergeToleranceStacks(List<TextBlock> blocks, AnnotationOptions options)

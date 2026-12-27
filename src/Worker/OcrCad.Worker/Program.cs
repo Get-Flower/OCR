@@ -10,7 +10,7 @@ namespace OcrCad.Worker
     internal static class Program
     {
         internal const string WorkerName = "OcrCad.Worker";
-        internal const string WorkerVersion = "0.3.0";
+        internal const string WorkerVersion = "0.9.0";
 
         private static int Main(string[] args)
         {

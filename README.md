@@ -1,6 +1,6 @@
 # OcrCad
 
-CAD vector-stroke text recognition plugin (ZWCAD 2026 first): pick a region, render vector geometry in a sidecar worker, run RapidOCR, correct recognized Chinese text with the bundled open-source MacBERT4CSC ONNX model, restore rows/rotated lines/vertical columns, normalize annotations, preview (red in-place text on the image, editable) and write editable TEXT/MTEXT back with ExactFit, then optionally clean recorded sources.
+CAD vector-stroke text recognition plugin (ZWCAD 2026 first): pick a region, render vector geometry in a sidecar worker, run RapidOCR, correct recognized Chinese text with the bundled open-source MacBERT4CSC ONNX model, restore rows/rotated lines/vertical columns, normalize annotations, preview (red in-place text on the image, editable) and write editable TEXT/MTEXT back at the recognized 1:1 size (ExactFit), then optionally clean recorded sources.
 
 - Usage guide (Chinese): [docs/USAGE.md](docs/USAGE.md)
 - Design specification: [docs/DESIGN.md](docs/DESIGN.md)

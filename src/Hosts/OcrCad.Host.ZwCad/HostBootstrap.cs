@@ -13,6 +13,7 @@ namespace OcrCad.Host.ZwCad
     {
         private static readonly object Sync = new object();
         private static HostContext _context;
+        private static bool _documentEventsHooked;
 
         public static HostContext Current
         {
@@ -38,11 +39,40 @@ namespace OcrCad.Host.ZwCad
                 {
                     ctx.EnsureRibbon();
                 }
+
+                HookDocumentEvents();
             }
             catch (Exception ex)
             {
                 ReportFailure("Initialize", ex);
             }
+        }
+
+        private static void HookDocumentEvents()
+        {
+            if (_documentEventsHooked) return;
+            try
+            {
+                AcApp.DocumentManager.DocumentCreated += OnDocumentCreated;
+                _documentEventsHooked = true;
+            }
+            catch
+            {
+                // command-entry retries still cover hosts that expose no document event
+            }
+        }
+
+        private static void UnhookDocumentEvents()
+        {
+            if (!_documentEventsHooked) return;
+            try { AcApp.DocumentManager.DocumentCreated -= OnDocumentCreated; }
+            catch { }
+            _documentEventsHooked = false;
+        }
+
+        private static void OnDocumentCreated(object sender, AcSv.DocumentCollectionEventArgs e)
+        {
+            EnsureRibbonIfNeeded();
         }
 
         public static void EnsureRibbonIfNeeded()
@@ -63,6 +93,7 @@ namespace OcrCad.Host.ZwCad
 
         public static void Terminate()
         {
+            UnhookDocumentEvents();
             lock (Sync)
             {
                 try
@@ -139,6 +170,7 @@ namespace OcrCad.Host.ZwCad
             };
 
             ctx.EnsureRibbon = delegate { return ribbon.EnsureRibbon(ctx); };
+            ctx.RebuildRibbon = delegate { return ribbon.RebuildRibbon(ctx); };
             return ctx;
         }
 

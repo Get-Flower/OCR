@@ -42,6 +42,7 @@ namespace OcrCad.Core.Pipeline
         public int PlannedSpecCount { get; set; }
         public int WrittenCount { get; set; }
         public bool FitOk { get; set; }
+        public bool FitWidthLimited { get; set; }
         public int FitRounds { get; set; }
         public double DeviationU { get; set; }
         public double DeviationV { get; set; }
@@ -54,11 +55,27 @@ namespace OcrCad.Core.Pipeline
     {
         public bool ManifestFound { get; set; }
         public bool WrongDocument { get; set; }
+        public bool Failed { get; set; }
         public int Requested { get; set; }
         public int Deleted { get; set; }
         public int Skipped { get; set; }
         public List<string> SkippedHandles { get; } = new List<string>();
         public List<string> Reasons { get; } = new List<string>();
+    }
+
+    /// <summary>Read-only view of the last write manifest for confirmation dialogs before cleaning.</summary>
+    public sealed class CleanPreview
+    {
+        public bool ManifestFound { get; set; }
+        public bool WrongDocument { get; set; }
+        public string ManifestDocument { get; set; } = "";
+        public string CurrentDocument { get; set; } = "";
+        public string SavedAtUtc { get; set; } = "";
+        public int WrittenCount { get; set; }
+        public int SourceCount { get; set; }
+        public int Blocks { get; set; }
+        public double WidthUcs { get; set; }
+        public double HeightUcs { get; set; }
     }
 
     /// <summary>
@@ -69,6 +86,8 @@ namespace OcrCad.Core.Pipeline
     {
         public const string PipelineStage = "M3";
         private const string StageNote = "M3 流程完成（渲染 + 识别 + 版面 + ExactFit 写回）。";
+        private const int MinLongSidePx = 1500;
+        private const int MaxLongSidePx = 6000;
 
         private readonly ICadHost _host;
         private readonly ISidecarClient _sidecar;
@@ -86,7 +105,7 @@ namespace OcrCad.Core.Pipeline
         public RunSummary RunOcrText()
         {
             var summary = new RunSummary { Stage = PipelineStage };
-            int longSide = Math.Max(500, _settings.TargetLongSidePx);
+            int longSide = Math.Max(MinLongSidePx, Math.Min(MaxLongSidePx, _settings.TargetLongSidePx));
 
             RegionContext region = _host.RegionPicker.Pick(new PickOptions { TargetLayer = _settings.Layer });
             if (region == null)
@@ -134,15 +153,20 @@ namespace OcrCad.Core.Pipeline
                 capture.SourceHandles.Count,
                 stats.WarningCount));
 
+            int sceneWarningsShown = 0;
             for (int i = 0; i < capture.Scene.Warnings.Count; i++)
             {
                 _log.Warn("scene warning: " + capture.Scene.Warnings[i]);
-                if (i < 3) _host.Messages.Warn("场景: " + capture.Scene.Warnings[i]);
+                if (sceneWarningsShown < 3)
+                {
+                    _host.Messages.Warn("场景: " + capture.Scene.Warnings[i]);
+                    sceneWarningsShown++;
+                }
             }
 
-            if (stats.WarningCount > 3)
+            if (stats.WarningCount > sceneWarningsShown)
             {
-                _host.Messages.Warn("场景: 另有 " + (stats.WarningCount - 3) + " 条警告已写入日志。");
+                _host.Messages.Warn("场景: 另有 " + (stats.WarningCount - sceneWarningsShown) + " 条警告已写入日志。");
             }
 
             WorkerStatus status = _sidecar.EnsureReady(8000);
@@ -205,13 +229,18 @@ namespace OcrCad.Core.Pipeline
                 _host.Messages.Warn("渲染: 密度偏低（已达像素上限），位图已放大后用于识别。");
             }
 
+            int renderWarningsShown = 0;
             for (int i = 0; i < metrics.Warnings.Count; i++)
             {
                 string renderWarning = metrics.Warnings[i];
                 if (string.IsNullOrEmpty(renderWarning)) continue;
                 _log.Warn("render warning: " + renderWarning);
                 if (IsRenderOnlyWarning(renderWarning)) continue;
-                if (i < 3) _host.Messages.Warn("渲染: " + renderWarning);
+                if (renderWarningsShown < 3)
+                {
+                    _host.Messages.Warn("渲染: " + renderWarning);
+                    renderWarningsShown++;
+                }
             }
 
             _log.Info("OCRTEXT rendered pxW=" + image.PxW + " pxH=" + image.PxH
@@ -283,10 +312,13 @@ namespace OcrCad.Core.Pipeline
                 Layer = _settings.Layer,
                 TextStyle = _settings.TextStyle,
                 TextStylePreset = _settings.TextStylePreset,
+                TextStyleEn = string.IsNullOrEmpty(_settings.TextStyleEn) ? "OCR_STYLE_EN" : _settings.TextStyleEn,
+                TextStylePresetEn = string.IsNullOrEmpty(_settings.TextStylePresetEn) ? "ttf-arial" : _settings.TextStylePresetEn,
                 VerticalMode = _settings.VerticalMode,
                 AllowMText = (_host.Capabilities & HostCapabilities.MText) != 0,
                 AllowVerticalMText = (_host.Capabilities & HostCapabilities.TextStyleVertical) != 0,
-                InkHeightRatio = _settings.FontInkHeightRatio
+                InkHeightRatio = _settings.FontInkHeightRatio,
+                MinWidthFactor = _settings.MinWidthFactor
             };
 
             FitPlan plan = FitPlanner.Plan(blocks, region.WidthUcs, region.HeightUcs, fitOptions);
@@ -322,6 +354,7 @@ namespace OcrCad.Core.Pipeline
 
             summary.WrittenCount = report.EntityCount;
             summary.FitOk = report.WithinTolerance;
+            summary.FitWidthLimited = report.WidthLimited;
             summary.FitRounds = report.FitRounds;
             summary.DeviationU = report.DeviationU;
             summary.DeviationV = report.DeviationV;
@@ -340,7 +373,17 @@ namespace OcrCad.Core.Pipeline
 
             if (!report.WithinTolerance)
             {
-                _host.Messages.Warn("拟合偏差超出容差；请检查实体，必要时用 U 撤销。");
+                if (report.WidthLimited && report.DeviationV <= report.ToleranceV)
+                {
+                    _host.Messages.Warn(string.Format(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        "字宽已按最小宽度因子 {0:F2} 保底：部分文字比识别框更宽（避免过度压缩字宽与字间距）；如需更贴合可调低设置 minWidthFactor。",
+                        _settings.MinWidthFactor));
+                }
+                else
+                {
+                    _host.Messages.Warn("拟合偏差超出容差；请检查实体，必要时用 U 撤销。");
+                }
             }
 
             if (report.Emitted && report.Entities.Count > 0)
@@ -449,26 +492,52 @@ namespace OcrCad.Core.Pipeline
             }
         }
 
+        /// <summary>Reads the last write manifest without deleting anything (used by the clean dialog).</summary>
+        public CleanPreview PeekClean()
+        {
+            if (_host == null) return new CleanPreview();
+            return BuildCleanPreview(SessionManifestStore.LoadLast(_host.HostId));
+        }
+
+        private CleanPreview BuildCleanPreview(SessionManifest manifest)
+        {
+            var preview = new CleanPreview();
+            preview.CurrentDocument = SafeDocumentName();
+            if (manifest == null) return preview;
+
+            preview.ManifestFound = true;
+            preview.ManifestDocument = manifest.DwgPath ?? "";
+            preview.SavedAtUtc = manifest.SavedAtUtc ?? "";
+            preview.WrittenCount = manifest.Written.Count;
+            preview.SourceCount = manifest.Source.Count;
+            preview.Blocks = manifest.Blocks;
+            preview.WidthUcs = manifest.WidthUcs;
+            preview.HeightUcs = manifest.HeightUcs;
+            preview.WrongDocument = !string.IsNullOrEmpty(preview.ManifestDocument)
+                && !string.IsNullOrEmpty(preview.CurrentDocument)
+                && !string.Equals(preview.ManifestDocument, preview.CurrentDocument, StringComparison.OrdinalIgnoreCase);
+            return preview;
+        }
+
         public CleanSummary RunClean()
         {
             var summary = new CleanSummary();
             if (_host == null) return summary;
 
             SessionManifest manifest = SessionManifestStore.LoadLast(_host.HostId);
-            if (manifest == null)
+            CleanPreview preview = BuildCleanPreview(manifest);
+            if (!preview.ManifestFound)
             {
                 _host.Messages.Info("OCRTEXT_CLEAN: 当前宿主没有已保存的写回清单。");
                 return summary;
             }
 
             summary.ManifestFound = true;
-            string currentDoc = SafeDocumentName();
-            if (!string.IsNullOrEmpty(manifest.DwgPath) && !string.IsNullOrEmpty(currentDoc)
-                && !string.Equals(manifest.DwgPath, currentDoc, StringComparison.OrdinalIgnoreCase))
+            if (preview.WrongDocument)
             {
                 summary.WrongDocument = true;
-                _host.Messages.Warn("OCRTEXT_CLEAN: 上次会话属于 " + manifest.DwgPath
-                    + "，但当前图纸是 " + currentDoc + "；未删除任何内容。");
+                _host.Messages.Warn("OCRTEXT_CLEAN: 上次会话属于 " + preview.ManifestDocument
+                    + "，但当前图纸是 " + preview.CurrentDocument + "；未删除任何内容。");
                 return summary;
             }
 
@@ -487,16 +556,83 @@ namespace OcrCad.Core.Pipeline
             }
 
             EraseReport report = _host.SourceEraser.Erase(handles, new EraseOptions { SkipModified = true });
-            summary.Deleted = report.Deleted;
-            summary.Skipped = report.Skipped;
-            summary.SkippedHandles.AddRange(report.SkippedHandles);
+            summary.Failed = report.Failed;
+            summary.Deleted = report.Failed ? 0 : report.Deleted;
+            summary.Skipped = report.Failed ? 0 : report.Skipped;
+            if (!report.Failed) summary.SkippedHandles.AddRange(report.SkippedHandles);
             summary.Reasons.AddRange(report.Reasons);
 
-            _host.Messages.Info("OCRTEXT_CLEAN: 请求 " + report.Requested + " 个, 已删除 " + report.Deleted + " 个, 跳过 " + report.Skipped + " 个。");
-            for (int i = 0; i < report.Reasons.Count && i < 5; i++) _host.Messages.Warn("已跳过: " + report.Reasons[i]);
-            if (report.Reasons.Count > 5) _host.Messages.Warn("已跳过: 另有 " + (report.Reasons.Count - 5) + " 条原因见日志。");
-            for (int i = 0; i < report.Reasons.Count; i++) _log.Warn("OCRTEXT_CLEAN skip: " + report.Reasons[i]);
+            if (summary.Failed)
+            {
+                _host.Messages.Error("OCRTEXT_CLEAN: 清理事务失败，删除已回滚，未删除任何源图元。");
+                for (int i = 0; i < report.Reasons.Count && i < 5; i++) _host.Messages.Error("详情: " + report.Reasons[i]);
+                for (int i = 0; i < report.Reasons.Count; i++) _log.Error("OCRTEXT_CLEAN failure: " + report.Reasons[i]);
+            }
+            else
+            {
+                _host.Messages.Info("OCRTEXT_CLEAN: 请求 " + report.Requested + " 个, 已删除 " + report.Deleted + " 个, 跳过 " + report.Skipped + " 个。");
+                for (int i = 0; i < report.Reasons.Count && i < 5; i++) _host.Messages.Warn("已跳过: " + report.Reasons[i]);
+                if (report.Reasons.Count > 5) _host.Messages.Warn("已跳过: 另有 " + (report.Reasons.Count - 5) + " 条原因见日志。");
+                for (int i = 0; i < report.Reasons.Count; i++) _log.Warn("OCRTEXT_CLEAN skip: " + report.Reasons[i]);
+            }
+            UpdateManifestAfterClean(manifest, report);
             return summary;
+        }
+
+        /// <summary>
+        /// Keeps only source handles that still exist and were skipped (modified or locked) so
+        /// reopening the clean dialog shows the remaining work instead of the already processed list;
+        /// handles that no longer exist are dropped because they can never be cleaned; removes the
+        /// manifest when nothing remains.
+        /// </summary>
+        private void UpdateManifestAfterClean(SessionManifest manifest, EraseReport report)
+        {
+            if (manifest == null || report == null) return;
+            if (report.Failed) return;
+            if (report.Deleted == 0 && report.Skipped == 0) return;
+            // A custom eraser that reports skips without per-handle details cannot shrink the manifest safely.
+            if (report.Skipped > 0 && report.SkippedHandles.Count == 0) return;
+
+            var skipped = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < report.SkippedHandles.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(report.SkippedHandles[i])) skipped.Add(report.SkippedHandles[i]);
+            }
+
+            var gone = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < report.GoneHandles.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(report.GoneHandles[i])) gone.Add(report.GoneHandles[i]);
+            }
+
+            skipped.ExceptWith(gone);
+            if (skipped.Count == 0)
+            {
+                SessionManifestStore.DeleteLast(manifest.HostId);
+                return;
+            }
+
+            var remaining = new SessionManifest
+            {
+                HostId = manifest.HostId,
+                DwgPath = manifest.DwgPath,
+                WidthUcs = manifest.WidthUcs,
+                HeightUcs = manifest.HeightUcs,
+                RegionMinU = manifest.RegionMinU,
+                RegionMinV = manifest.RegionMinV,
+                Blocks = manifest.Blocks
+            };
+            for (int i = 0; i < manifest.Written.Count; i++) remaining.Written.Add(manifest.Written[i]);
+            for (int i = 0; i < manifest.Source.Count; i++)
+            {
+                string handle = manifest.Source[i];
+                if (string.IsNullOrEmpty(handle) || !skipped.Contains(handle)) continue;
+                remaining.Source.Add(handle);
+                remaining.SourceFingerprints.Add(i < manifest.SourceFingerprints.Count ? manifest.SourceFingerprints[i] : "");
+            }
+
+            if (remaining.Source.Count == 0) SessionManifestStore.DeleteLast(manifest.HostId);
+            else SessionManifestStore.SaveLast(remaining);
         }
 
         private string SafeDocumentName()

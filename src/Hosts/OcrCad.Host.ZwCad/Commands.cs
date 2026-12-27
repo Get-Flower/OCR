@@ -1,4 +1,5 @@
 using OcrCad.HostBridge;
+using OcrCad.Host.ZwCad.Ui;
 
 namespace OcrCad.Host.ZwCad
 {
@@ -58,14 +59,35 @@ namespace OcrCad.Host.ZwCad
         internal static void RunSettingsSafe()
         {
             HostBootstrap.EnsureRibbonIfNeeded();
-            try { CommandFacade.RunSettings(HostBootstrap.Current); }
+            try
+            {
+                HostContext ctx = HostBootstrap.Current;
+                if (ctx != null && CommandDialogs.ShowSettings(ctx)) return;
+                CommandFacade.RunSettings(ctx);
+            }
             catch (System.Exception ex) { HostBootstrap.ReportFailure("OCRTEXT_SETTINGS", ex); }
         }
 
+        /// <summary>
+        /// Command-line OCRTEXT_CLEAN runs non-interactively so scripts and batch jobs never block on a dialog.
+        /// The ribbon button uses RunCleanDialogSafe, which shows the confirmation window first.
+        /// </summary>
         internal static void RunCleanSafe()
         {
             HostBootstrap.EnsureRibbonIfNeeded();
             try { CommandFacade.RunClean(HostBootstrap.Current); }
+            catch (System.Exception ex) { HostBootstrap.ReportFailure("OCRTEXT_CLEAN", ex); }
+        }
+
+        internal static void RunCleanDialogSafe()
+        {
+            HostBootstrap.EnsureRibbonIfNeeded();
+            try
+            {
+                HostContext ctx = HostBootstrap.Current;
+                if (ctx != null && CommandDialogs.ShowClean(ctx)) return;
+                CommandFacade.RunClean(ctx);
+            }
             catch (System.Exception ex) { HostBootstrap.ReportFailure("OCRTEXT_CLEAN", ex); }
         }
 

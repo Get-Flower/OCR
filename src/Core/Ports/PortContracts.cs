@@ -116,6 +116,12 @@ namespace OcrCad.Core.Ports
         public double InitialWidthFactor { get; set; } = 1.0;
         public string Text { get; set; }
         public bool UseMText { get; set; }
+
+        /// <summary>Per-entity text style (e.g. Chinese vs English font); null/empty falls back to EmitOptions.</summary>
+        public string TextStyle { get; set; }
+
+        /// <summary>Font preset of <see cref="TextStyle"/>; null/empty falls back to EmitOptions.</summary>
+        public string TextStylePreset { get; set; }
     }
 
     public sealed class EmitOptions
@@ -162,6 +168,18 @@ namespace OcrCad.Core.Ports
         void Adjust(EntityRef entity, FitAdjustment adjustment);
     }
 
+    /// <summary>
+    /// Optional probe optimization implemented by hosts that can refresh once per measurement sweep
+    /// and apply a whole correction round in one document lock / transaction. AdjustMany reports
+    /// per-entity success flags in the same order as the input lists.
+    /// </summary>
+    public interface IExtentsProbeBatch
+    {
+        void BeginSweep(RegionContext region);
+        void EndSweep();
+        IReadOnlyList<bool> AdjustMany(IReadOnlyList<EntityRef> entities, IReadOnlyList<FitAdjustment> adjustments);
+    }
+
     public sealed class EraseOptions
     {
         public bool SkipModified { get; set; } = true;
@@ -172,7 +190,11 @@ namespace OcrCad.Core.Ports
         public int Requested { get; set; }
         public int Deleted { get; set; }
         public int Skipped { get; set; }
+        public bool Failed { get; set; }
         public List<string> SkippedHandles { get; } = new List<string>();
+
+        /// <summary>Subset of skipped handles that no longer exist in the drawing (already gone).</summary>
+        public List<string> GoneHandles { get; } = new List<string>();
         public List<string> Reasons { get; } = new List<string>();
     }
 

@@ -123,5 +123,18 @@ namespace OcrCad.Core.Sessions
                 return null;
             }
         }
+
+        public static void DeleteLast(string hostId)
+        {
+            string path = LastWritePath(hostId);
+            try
+            {
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch
+            {
+                // a stale manifest only affects diagnostics; cleaning already succeeded
+            }
+        }
     }
 }

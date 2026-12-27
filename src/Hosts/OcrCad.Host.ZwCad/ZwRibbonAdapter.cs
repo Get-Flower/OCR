@@ -73,6 +73,51 @@ namespace OcrCad.Host.ZwCad
             }
         }
 
+        /// <summary>OCRTEXT_RIBBON escape hatch: drops the existing OCR tab and builds it again from scratch.</summary>
+        public bool RebuildRibbon(HostContext ctx)
+        {
+            try
+            {
+                AcUi.RibbonControl ribbon = AcUi.ComponentManager.Ribbon;
+                if (ribbon == null)
+                {
+                    Status = "ribbon not initialized";
+                    return false;
+                }
+
+                RemoveOwnTabs(ribbon.Tabs);
+                if (FindTab(ribbon.Tabs) != null)
+                {
+                    // Removal was rejected by the host: never report a rebuild that did not happen.
+                    Status = "failed: existing tab could not be removed";
+                    if (ctx != null && ctx.Log != null) ctx.Log.Error("Ribbon rebuild failed: existing OCR tab could not be removed");
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Status = "failed: " + ex.Message;
+                if (ctx != null && ctx.Log != null) ctx.Log.Error("Ribbon rebuild failed", ex);
+                return false;
+            }
+
+            return EnsureRibbon(ctx);
+        }
+
+        private static void RemoveOwnTabs(AcUi.RibbonTabCollection tabs)
+        {
+            if (tabs == null) return;
+            for (int i = tabs.Count - 1; i >= 0; i--)
+            {
+                AcUi.RibbonTab tab = tabs[i];
+                if (tab == null) continue;
+                if (!string.Equals(TabId, TryGetString(tab, "Id"), StringComparison.Ordinal)
+                    && !string.Equals(TabTitle, tab.Title, StringComparison.Ordinal)) continue;
+                try { tabs.Remove(tab); }
+                catch { }
+            }
+        }
+
         private static AcUi.RibbonTab FindTab(AcUi.RibbonTabCollection tabs)
         {
             if (tabs == null) return null;
@@ -101,12 +146,10 @@ namespace OcrCad.Host.ZwCad
 
             source.Items.Add(MakeButton("OcrCad_Recognize", "识别文字", "框选区域并识别矢量线划文字 (OCRTEXT)",
                 AcUi.RibbonItemSize.Large, "ocr_text", Commands.RunOcrTextSafe));
-            source.Items.Add(MakeButton("OcrCad_Settings", "设置", "OCR 设置 (OCRTEXT_SETTINGS)",
+            source.Items.Add(MakeButton("OcrCad_Settings", "设置", "打开 OCR 设置窗口",
                 AcUi.RibbonItemSize.Standard, "settings", Commands.RunSettingsSafe));
-            source.Items.Add(MakeButton("OcrCad_Clean", "清理源图元", "删除上次记录的源图元 (OCRTEXT_CLEAN)",
-                AcUi.RibbonItemSize.Standard, "clean_source", Commands.RunCleanSafe));
-            source.Items.Add(MakeButton("OcrCad_Info", "信息", "宿主诊断信息 (OCRTEXT_INFO)",
-                AcUi.RibbonItemSize.Standard, "info", Commands.RunInfoSafe));
+            source.Items.Add(MakeButton("OcrCad_Clean", "清理源图元", "查看并清理上次识别记录的源图元",
+                AcUi.RibbonItemSize.Standard, "clean_source", Commands.RunCleanDialogSafe));
         }
 
         private static AcUi.RibbonButton MakeButton(string id, string text, string description,

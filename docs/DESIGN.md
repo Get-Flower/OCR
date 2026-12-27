@@ -1,7 +1,7 @@
 # CAD Text Restoration (OCR) Plugin — Design Specification
 
-- Status: v0.6 (M0–M5 implemented and verified on this machine except live ZWCAD GUI smoke and real-corpus accuracy; ZWCAD-first)
-- Scope: 识别 PDF→DWG 转换产生的矢量散线文字，按框选区域同一尺寸逐行写回可编辑文字实体；ZWCAD 为主宿主，其余 CAD 保留适配接口
+- Status: v0.9 (M0–M5 implemented and verified on this machine except live ZWCAD GUI smoke and real-corpus accuracy; ZWCAD-first)
+- Scope: 识别 PDF→DWG 转换产生的矢量散线文字，按识别框原位 1:1 尺寸逐行写回可编辑文字实体（不随框选矩形拉伸）；ZWCAD 为主宿主，其余 CAD 保留适配接口
 - Workspace: `L:/ocr`
 - Naming rule: 所有目录、文件、类型、命令名均为英文；源码注释全英文
 
@@ -15,6 +15,9 @@
 | v0.4 | M0 skeleton built and verified: metadata dump of ZWCAD 2026 corrected the Ribbon namespace to `ZwSoft.Windows` (ZdWindows.dll) and `ICommand.CommandHandler` binding; ZWCAD-specific names isolated in `HostAliases.cs` / `IHostQuirks`; all source identifiers and UI labels English; `build.ps1` / `pack.ps1` / `probe_host.py` / `verify_deploy.py` added |
 | v0.5 | M1 Scene + Render built and verified: Worker SkiaSharp rasterizer (`RasterLayout`/`SkiaSceneRenderer`/`StrokeRasterizer`/`OccluderPainter`) with adaptive density (1.5× re-render below 22 px glyph median, 24 MP and 9000 px guards, 2× bicubic upscale + `lowDensity` flag), `Binarizer` connected-component median, `render_ocr` enabled with PNG payload; Core `WorkerProtocol` request builder/response parser and pipeline render stage/reporting; ZWCAD `ZwQuirks` hatch loops (polyline + curve loops) and adaptive spline sampling; `HostSceneSource` adds heavy polylines, Solid/Trace, Xline/Ray; `Worker.Tests` (16 tests) with golden PNG fixtures; deploy package re-verified with self-contained worker (~100 MB incl. SkiaSharp). Live ZWCAD host smoke (NETLOAD / ribbon / real region) and `ReliableExtents` / `TextStyleVertical` flag confirmation remain pending on a GUI session |
 | v0.6 | M2–M5 implemented: Core layout (`OrientationGrouper`, `LayoutEngine` rows/rotated lines/`VerticalDetector` upright columns), annotation chain (`SymbolMap`, `RoleClassifier`, `AnnotationNormalizer` with numeric-context fixes and `\S` tolerance stack merge), ExactFit (`FitPlanner` oriented-AABB solve, `FitSolver` read-back corrections ≤2 rounds / analytic fallback), write-back escaping and manifest (`SessionManifest`, `OCRTEXT_CLEAN` fingerprint validation); Worker preprocessing (`PixelMask`, long-line/arrowhead/noise removal, 1 px hardening, projection-variance orientation + 1° deskew, rotation forward/inverse quad mapping), RapidOCR PP-OCRv5 Chinese+English ONNX engine (`ch_PP-OCRv5_rec_mobile.onnx` + `ppocrv5_dict.txt` shipped under `models/v5`), Tesseract CLI fallback with TSV parser, 10% overlap tiling with IoU/text dedup, WPF preview window (STA, owner HWND, editable blocks, auto-close env for tests); Core preview protocol and pipeline preview edits; `OcrCad.Host.Template` compiling alias sample + `tools/check_commands.py`; worker timeout kills/restarts pipe, cancellation event checked between tiles, `verify_deploy.py` checks OCR models. Tests: Core.Tests 67, Worker.Tests 33 (OCR Latin+CJK, skewed-text deskew with quad inverse mapping, preprocessing, tiling, preview round trip, hardening); `Settings.Save` persists the default file from `OCRTEXT_SETTINGS`, `previewOwnerHook` and `debugText` are wired; usage guide in `docs/USAGE.md`. Known gaps: live ZWCAD 2026 GUI smoke / capability flag confirmation still pending; real PDF→DWG 20-region accuracy corpus unavailable (only synthetic rendered text verified); `OCRTEXT_CLEAN` targets the latest manifest of the active drawing (no interactive session picker); progress frames are not streamed |
+| v0.7 | Ribbon simplified to three buttons (`识别文字` / `设置` / `清理源图元`): the Info button and its icons are removed (`OCRTEXT_INFO` stays command-line only); `设置` opens a modal WPF settings dialog (`Ui/SettingsWindow.cs`, common options only, advanced JSON keys preserved) that saves and rebuilds the pipeline immediately (`CommandFacade.ApplySettings`); `清理源图元` opens a modal confirmation dialog (`Ui/CleanWindow.cs`) backed by `OcrPipeline.PeekClean()` showing manifest drawing/time/counts/region plus document-match status, then runs `RunClean` after explicit confirmation and lists deleted/skipped results; non-STA hosts fall back to command-line behaviour; `Settings.Clone`, `CleanPreview` and related tests added |
+| v0.8 | Defect-fix release: scene capture fixes (ellipse axes no longer double-scaled, region tests in UCS frame so rotated UCS cannot record out-of-region OCRTEXT_CLEAN handles, hidden/frozen layer filtering, Xline/Ray handled before extents check, block attributes/dimension/leader/raster-image/wipeout/MLeader occluder handling); OCR quad reading direction preserved through inverse rotation and single-box vertical CJK columns promoted to `UprightColumn`; `OCRTEXT_CLEAN` command line runs directly while the ribbon button opens `CleanWindow`, `OCRTEXT_RIBBON` forces a rebuild and `DocumentCreated` retry hooked; numeric-context correction restricted to numeric runs (SR50/B1 etc. preserved), vertical MText uses `\P`, clean keeps only skipped handles in the manifest, extents read-back refreshes once per sweep and batches adjustments in one transaction; docs/preview hint aligned with 1:1 write-back |
+| v0.9 | 写回质量与稳定性修复：识别检测框收紧到实际笔画墨迹范围（`InkBoxRefiner`，检测框原高度约 1.4–1.9 倍），写回文字尺寸与原文字一致；FitSolver 宽度因子下限 `minWidthFactor`（默认 0.75，设置窗口可调），不再过度压缩字宽与字间距；按识别内容区分中/英文字体样式（含中文用 `OCR_STYLE` 宋体，纯英文/数字/符号用 `OCR_STYLE_EN` Arial，可配置 `textStyleEn` / `textStylePresetEn` 及 SHX 预设）；旋转 UCS 或旋转块链下场景/遮挡框改用变换副本精确外接框并保留 WCS 预筛；清理清单只保留仍存在的跳过句柄（已不存在句柄移除），无活动图纸时不再误删清单；OCR 文本中的字面 `\P` 在 MText 中转义；`OCRTEXT_RIBBON` 在旧页签无法移除时报失败；测试 Core.Tests 95、Worker.Tests 45 全部通过 |
 
 ---
 
@@ -23,7 +26,7 @@
 | # | Decision | Consequence for design |
 |---|---|---|
 | D1 | 输入是 **PDF 转 DWG 的矢量散线**（LINE/LWPOLYLINE/ARC/SPLINE/HATCH 构成的文字笔画），不是扫描底图 | 渲染主路径 = "宿主取场景 → Sidecar 矢量光栅化"；底图裁剪/Plot 兜底不列入 v1 |
-| D2 | 框选范围即识别范围；**写回文字的外接框 = 框选矩形** | `ExactFit` 为唯一默认实现；InkFit 仅作内部调试模式 |
+| D2 | 框选范围即识别范围；**写回文字按识别框原位 1:1 尺寸生成**（不随框选矩形拉伸） | `ExactFit` 为唯一默认实现（`ku = kv = 1`，逐行回读校正字高/宽度因子）；InkFit 仅作内部调试模式 |
 | D3 | 写回为**逐行实体** | 每条识别行 → 一个 `DBText`/`MText`；竖排直立字按列分组、默认逐字实体 |
 | D4 | **两步清理**：先核对写回结果，再执行 `OCRTEXT_CLEAN` | 写回阶段不删除任何源图元；清理只删会话清单内仍有效的 handle |
 | D5 | 需要**竖排文字**与**标注类文字**识别 | 版面层新增方向分组、竖排检测（旋转整行 / 直立列）；新增角色分类与标注归一化链 |
@@ -40,16 +43,16 @@ No open items remain. Defaults fixed in D8 can be changed through `settings.json
 ### 2.1 User flow
 
 ```
-Click Ribbon icon "Recognize Text" (or type OCRTEXT)
+Click Ribbon icon "识别文字" (or type OCRTEXT)
   -> pick corner 1, pick corner 2 (region = recognition range = write-back range)
   -> plugin collects a host-neutral Scene of everything inside the region (selection UCS, 2D)
   -> sidecar: rasterize Scene -> preprocess -> OCR (rows, rotated rows, vertical columns, annotations)
   -> core: orientation groups -> layout -> annotation normalization -> ExactFit plan
   -> sidecar preview window (out-of-process WPF): bitmap + boxes + editable rows -> confirm
   -> single transaction: create per-line TEXT/MTEXT on OCR_TEXT layer -> commit
-  -> read back extents -> union AABB must equal the picked rectangle (within tolerance), <= 2 correction rounds
+  -> read back extents -> written union AABB matches the OCR-detected ink union (1:1 at the detected position), <= 2 correction rounds
   -> report deviation; source entities untouched
-  -> optional second step: OCRTEXT_CLEAN removes recorded source handles
+  -> optional second step: Ribbon "清理源图元" dialog (or OCRTEXT_CLEAN) shows the manifest and removes recorded source handles after confirmation
 ```
 
 ### 2.2 In scope (v1)
@@ -163,6 +166,7 @@ L:/ocr/
 │  │  │  ├─ ZwQuirks.cs                # IHostQuirks implementation for ZWCAD
 │  │  │  ├─ ZwRibbonAdapter.cs         # ZwSoft.Windows ribbon (ComponentManager.Ribbon)
 │  │  │  ├─ Commands.cs                # [CommandMethod] shells + IExtensionApplication
+│  │  │  ├─ Ui/                        # modal WPF dialogs: SettingsWindow, CleanWindow, CommandDialogs, UiKit
 │  │  │  └─ OcrCad.Host.ZwCad.csproj   # HostDirZwCad default E:\zwcad\1
 │  │  ├─ OcrCad.Host.Template/         # not built; skeleton + alias sample for future hosts
 │  │  └─ OcrCad.Host.Reference/        # netstandard2.0 compile-only adapter for Core contract tests
@@ -276,26 +280,29 @@ ZWCAD 2026 starting capability set: `NativeRibbon | MText | MTextWidthFactor | U
 
 ### 5.5 Ribbon strategy
 
-- **ZWCAD (primary, native code-driven Ribbon)**: `ZwSoft.Windows` from `ZdWindows.dll`. `ComponentManager.Ribbon` → create or find `RibbonTab` with stable Id `OcrCad.Tab` → `RibbonPanelSource` / `RibbonPanel` titled "OCR Text" → `RibbonButton` (Large: `OCR Text`; Small: `Settings`, `Clean Source`, `Info`). Each button's `CommandHandler` is an `ICommand` bound to the shared `Commands.Run*Safe()` dispatch, so the ribbon never duplicates command logic.
+- **ZWCAD (primary, native code-driven Ribbon)**: `ZwSoft.Windows` from `ZdWindows.dll`. `ComponentManager.Ribbon` → create or find `RibbonTab` with stable Id `OcrCad.Tab` → `RibbonPanelSource` / `RibbonPanel` titled "OCR 文字" → `RibbonButton` (Large: `识别文字`; Standard: `设置`, `清理源图元`). Each button's `CommandHandler` is an `ICommand` bound to the shared `Commands.Run*Safe()` dispatch, so the ribbon never duplicates command logic. The Info button is removed; `OCRTEXT_INFO` remains a command-line diagnostic only.
+- **Dialogs (ZWCAD, net48 WPF, code-only)**: `Ui/SettingsWindow.cs` edits the common options (write-back layer, Chinese/English text style names and font presets, resolution, preview, correction and thresholds) on a `Settings.Clone()` draft; saving calls `CommandFacade.ApplySettings` which persists `settings.json` and rebuilds `HostContext.Pipeline` so the next OCRTEXT uses the new values. Advanced keys (`engine`, `lang`, `workerPath`, `symbolMap`, debug flags, calibration) stay untouched in JSON. `Ui/CleanWindow.cs` displays `OcrPipeline.PeekClean()` (manifest drawing, time, written/source counts, region, document-match state), requires explicit confirmation before `RunClean`, then lists deleted/skipped results. The ribbon clean button uses `Commands.RunCleanDialogSafe`; the command-line `OCRTEXT_CLEAN` shell calls `Commands.RunCleanSafe` directly without any dialog so scripts and batch jobs never block. Both dialogs are modal, owned by the CAD main window via `IHostWindowInfo.MainWindowHandle`, and fall back to command-line behaviour when the calling thread is not STA (`Ui/CommandDialogs.cs`).
 - **Lifecycle safeguards (ZWCAD-specific)**:
   - `EnsureRibbon()` is idempotent — it first scans `ribbon.Tabs` for the `OcrCad.Tab` Id and returns when present, so double NETLOAD / reload never duplicates the tab.
-  - Called from `IExtensionApplication.Initialize` inside try/catch; if ZWCAD has not initialized its Ribbon at that moment, it is retried on the first `DocumentCreated` event and at each command entry until it succeeds.
-  - `OCRTEXT_RIBBON` forces a rebuild; it is listed in `OCRTEXT_INFO` diagnostics. This is the escape hatch when a ZWCAD build creates the ribbon late or the user closed the tab.
-  - Ribbon creation failure is logged once and degrades to command-line usage; the four commands stay registered regardless of ribbon state (`HostCapabilities.NativeRibbon` gates only the UI step).
+  - Called from `IExtensionApplication.Initialize` inside try/catch; if ZWCAD has not initialized its Ribbon at that moment, it is retried on the `DocumentCreated` event (hooked in `HostBootstrap.Initialize`) and at each command entry until it succeeds.
+  - `OCRTEXT_RIBBON` calls `RebuildRibbon()` which removes the existing OCR tab and rebuilds it from scratch; it is listed in `OCRTEXT_INFO` diagnostics. This is the escape hatch when a ZWCAD build creates the ribbon late or the user closed the tab.
+  - Ribbon creation failure is logged once and degrades to command-line usage; the five commands stay registered regardless of ribbon state (`HostCapabilities.NativeRibbon` gates only the UI step).
 - **Future hosts**: CUI partial menu (`menus/OcrCad.cui`) loaded through the host menu API, then command line; `OcrCad.Host.Template` carries the adapter skeleton and alias sample.
-- **Portable command shells**: `CommandFacade` bodies are identical on every host; `Hosts/*/Commands.cs` holds only attribute shells:
+- **Portable command shells**: `CommandFacade` bodies are identical on every host; `Hosts/*/Commands.cs` holds only attribute shells and ZWCAD-only dialog routing:
 
 ```csharp
 public sealed class Commands
 {
-    [AcRi.CommandMethod("OCRTEXT")]           public void OcrText()  => CommandFacade.RunOcrText(HostBootstrap.Current);
-    [AcRi.CommandMethod("OCRTEXT_SETTINGS")]  public void Settings() => CommandFacade.RunSettings(HostBootstrap.Current);
-    [AcRi.CommandMethod("OCRTEXT_CLEAN")]     public void Clean()    => CommandFacade.RunClean(HostBootstrap.Current);
-    [AcRi.CommandMethod("OCRTEXT_INFO")]      public void Info()     => CommandFacade.RunInfo(HostBootstrap.Current);
+    [AcRi.CommandMethod("OCRTEXT")]           public void OcrText()  => RunOcrTextSafe();
+    [AcRi.CommandMethod("OCRTEXT_SETTINGS")]  public void Settings() => RunSettingsSafe();      // SettingsWindow, then CommandFacade.RunSettings fallback
+    [AcRi.CommandMethod("OCRTEXT_CLEAN")]     public void Clean()    => RunCleanSafe();         // direct CommandFacade.RunClean (batch friendly)
+    [AcRi.CommandMethod("OCRTEXT_INFO")]      public void Info()     => RunInfoSafe();          // command-line diagnostics only
+    [AcRi.CommandMethod("OCRTEXT_RIBBON")]    public void Ribbon()   => RunRibbonSafe();        // force remove + rebuild
+    // Ribbon clean button: Commands.RunCleanDialogSafe() -> CleanWindow, then CommandFacade.RunClean fallback
 }
 ```
 
-`tools/check_commands.py` verifies the four names exist in every adapter's IL (`#US`/`#Blob` scan) and match the ribbon catalog and `tools/commands.json`.
+`tools/check_commands.py` verifies the five command names exist in every adapter, ZWCAD routes Settings through `CommandDialogs.ShowSettings`, keeps the ribbon clean dialog entry `Commands.RunCleanDialogSafe`, the dialog files exist, and the ribbon carries exactly Recognize/Settings/Clean (no Info button).
 
 ### 5.6 Core ports
 
@@ -349,19 +356,19 @@ public interface ISourceEraser
 
 `SceneReader` walks the region in the active space and produces a flat, serializable `Scene` in UCS 2D:
 
-- **Included**: `Line`, `LwPolyline` (bulge→arc), `Polyline` (2D/3D), `Arc`, `Circle`, `Ellipse`, `Spline`, `Hatch` (loops via quirks or generic edge walk), `Solid`/`Trace`, `Xline`/`Ray` (clipped), `BlockReference` recursively expanded with accumulated transform (covers exploded anonymous `*D...` dimension blocks), `Dimension`/`Leader`/`MLeader` via their block geometry.
-- **Text-like entities** (`DBText`, `MText`, `AttributeReference`): not OCR targets → emitted as `Occluder` boxes (white fill) so existing editable text is never re-recognized; excluded from source handles.
-- `RasterImage`/`Wipeout`: blank occluder; warning if present (out of v1 scope).
-- `ProxyEntity`: skipped with warning.
+- **Included**: `Line`, `LwPolyline` (bulge→arc), `Polyline` (2D/3D), `Arc`, `Circle`, `Ellipse` (axes used directly; in ZWCAD `MajorAxis`/`MinorAxis` already carry the radii), `Spline`, `Hatch` (loops via quirks or generic edge walk), `Solid`/`Trace`, `Xline`/`Ray` (handled before the extents check and clipped), `BlockReference` recursively expanded with accumulated transform (covers exploded anonymous `*D...` dimension blocks), `Dimension` via its `DimBlockId` anonymous block geometry, `Leader` via curve sampling. `MLeader` is captured as an occluder box with a warning (its leader geometry is not expanded). Entities on off/frozen layers or with `Visible=false` are skipped, including block children (layer `0` inherits the block reference visibility). Region membership and occluder boxes are computed in the region-local UCS frame, never from a WCS AABB, so rotated UCS picks cannot include out-of-region geometry.
+- **Text-like entities** (`DBText`, `MText`, `AttributeReference`, including attached block attributes): not OCR targets → emitted as `Occluder` boxes (white fill) so existing editable text is never re-recognized; excluded from source handles.
+- `RasterImage`/`Wipeout`: blank occluder with a warning (out of v1 scope); excluded from source handles.
+- `ProxyEntity`: skipped with warning. Native `Dimension`/`Leader`/`MLeader`/`RasterImage` are never recorded as cleanable source handles.
 - Curve flattening tolerance: `0.2 px` at target resolution; `SceneStatistics` (entity/primitive counts) reported for diagnostics.
 - Primitives and occluders clipped to the region rectangle to keep the payload small.
-- Source handles: entities **fully inside** the region, on unlocked layers, excluding target layer and text entities. Recorded, never deleted during write-back.
+- Source handles: entities **fully inside** the region (local-UCS containment), on unlocked and visible layers, excluding target layer, text entities and native annotation/raster entities. Recorded, never deleted during write-back.
 
 Rasterization in the worker instead of host `Graphics`/plot APIs gives identical output on every CAD, JSON-fixture testability, and removes GDI+/`System.Drawing` from all adapters. `PlotPdfRenderer` is dropped from v1.
 
 ### 6.2 Rasterization (worker, SkiaSharp)
 
-- Input: `region {WidthUcs, HeightUcs}` + `Scene`. Output: bitmap `Wp × Hp`, pure white background, pure black strokes (anti-aliasing off), stroke width `max(1, round(1.2 × densityScale))`, `densityScale = longSidePx / 3000`, so single-line glyphs stay solid at low density.
+- Input: `region {WidthUcs, HeightUcs}` + `Scene`. Output: bitmap `Wp × Hp`, pure white background, pure black strokes (anti-aliasing off), stroke width `max(3, min(8, round(1.2 × densityScale)))`, `densityScale = longSidePx / 3000`, so single-line glyphs stay solid at low density.
 - Pixel budget: target long side `L = 3000 px` default (config 1500–6000, clamped in worker). **No padding**, uniform scale: `idealUpp = max(WidthUcs, HeightUcs) / L`; `Wp = ceil(WidthUcs / idealUpp - eps)`, `Hp = ceil(HeightUcs / idealUpp - eps)`, then `UnitsPerPixel = max(WidthUcs / Wp, HeightUcs / Hp)` so the grid always covers the whole region (implemented in `RasterLayout`). Cap 24 MP (scale grid down only when exceeded); aspect > 3:1 → overlapping tiles (30%) rendered separately in M3.
 - Stroke centers are clamped to half a stroke width inside the canvas in `StrokeRasterizer`, so strokes lying on the picked rectangle boundary stay visible in the outermost pixel row/column instead of being half-clipped by the Skia rasterizer.
 - Adaptive re-render: after binarization (`Binarizer`, threshold 128), median connected-component height `h_glyph` over 8-connected components with area ≥ 2 px; if `h_glyph > 0 && h_glyph < 22 px` → re-render at `1.5×` (long-side guard 9000 px, pixel cap 24 MP). When the budget is reached, flag `lowDensity`, add warning `lowDensity` and apply a 2× bicubic upscale for OCR only if the upscaled grid still fits 24 MP (otherwise the bitmap is returned as-is).
@@ -388,7 +395,8 @@ Rasterization in the worker instead of host `Graphics`/plot APIs gives identical
 | Cloud API / PaddleOCRSharp / Windows.Media.Ocr | confidentiality, footprint, or weak on engineering fonts | not used |
 
 - Options: `engine`, `lang`, `deskewAngle`, `axisRotation` (0/90/180/270 from orientation scoring), `tileIndex`. Items: `{quad[4] px, text, score}`; metrics: `{pxW, pxH, glyphMedianPx, axisRotation, rerenderCount, warnings[]}`.
-- Quads are preserved as polygons (not axis-aligned), so rotated rows and vertical lines keep true orientation; no aggressive language-model correction.
+- Quads are preserved as polygons (not axis-aligned), so rotated rows and vertical lines keep true orientation; the detector's corner order normalized in the deskewed/axis-rotated OCR bitmap is carried back through the inverse affine transform without re-normalizing by geometry, so 90°/270° reading directions survive. Reading order is edge 0→1; no aggressive language-model correction.
+- Detector boxes are tightened to the actual stroke ink before mapping back: the PP-OCR unclip step makes raw boxes ~1.4–1.9× the ink height, which would inflate written text size and force width-factor compression. `InkBoxRefiner` unions the ink components whose centers fall inside the deskewed detector box and removes the stroke-hardening dilation radius; skewed boxes keep the detector quad.
 - `cancel` aborts the tile loop and answers `cancelled`.
 
 ### 6.5 Layout restoration (Core)
@@ -401,6 +409,7 @@ Input: pixel quads mapped to UCS via `UnitsPerPixel` (y flipped).
 3. **Vertical detection** (`VerticalDetector`):
    - *Rotated vertical line*: row exists in the group frame and its physical UCS AABB is tall and narrow → `RotatedLine`; reading direction from φ (90° = bottom→top, 270° = top→bottom).
    - *Upright stacked column*: items individually near 0°, 1–2 chars each, common x-band, regular vertical step (CV < 0.25), column height ≥ 2 chars → `UprightColumn`, reading top→bottom.
+   - *Single-box CJK columns*: when the worker returns one vertical box (270° top→bottom, CJK-dominant, text length ≥ 2), `PromoteVerticalCjkColumns` splits it into per-character upright member boxes and marks it `UprightColumn` with `NeedsConfirm` so default write-back stays upright per glyph.
    - Ambiguity resolved by score, flagged `needsConfirm`, and overridable per block in the preview.
 4. **Reading order**: largest angle group first, then top→bottom, left→right in the group frame; columns left→right.
 5. **Block model**:
@@ -433,7 +442,7 @@ public sealed class TextBlock
 
 `AnnotationNormalizer` chain (ordered, pure, unit-tested):
 
-1. `SymbolMap`: `φ ø Φ ⌀ ∅ → Φ` (configurable), `º → °`, `±`, `×`, `≤ ≥`, `□`, `℃`, full-width→half-width digits/letters; `O→0`, `l/I/|→1`, `S→5`, `B→8`, `Z→2` only in numeric contexts with low score.
+1. `SymbolMap`: `φ ø Φ ⌀ ∅ → Φ` (configurable), `º → °`, `±`, `×`, `≤ ≥`, `□`, `℃`, full-width→half-width digits/letters; `O→0`, `l/I/|→1`, `S→5`, `B→8`, `Z→2` only inside numeric runs (a confusable character directly after a digit or after a decimal point that follows a digit) at low score, so prefixes and labels such as `SR50`, `B1`, `S1`, `Z2` stay intact.
 2. `ToleranceParser`: two stacked small lines right of a main numeric line (small Δx/Δy, both heights ≤ 0.6 × main) → merge into the main block, emit MText stack `\S+0.02^-0.01;` (only with `MText` capability; else two `DBText` segments).
 3. `DimensionSuffix`: `%%c` → `Φ`; no semantic rewriting beyond symbol/spacing normalization.
 4. `NumericSanity`: `Dimension` blocks that parse after symbol stripping are flagged `NeedsConfirm` only when score < 0.8 or parse fails unexpectedly.
@@ -443,9 +452,9 @@ Preview shows role tags and allows editing; edited text goes through the same fi
 
 ### 6.7 Write-back with ExactFit (Core planner + host emitter)
 
-Contract: selection rectangle in UCS is `[0, Wu] × [0, Hu]`.
+Contract: the selection rectangle in UCS `[0, Wu] × [0, Hu]` defines capture and reporting only; every block is written at its OCR-detected ink box **1:1** in place (never stretched to the selection rectangle).
 
-1. `FitPlanner`: `U` = UCS AABB over all included blocks' `BoundsUcs`; `ku = Wu / U.Width`, `kv = Hu / U.Height`; per block: center mapped, target ink width `= bounds.Width × ku`, target ink height `= bounds.Height × kv`, angle preserved (`0` for upright columns).
+1. `FitPlanner`: `ku = kv = 1.0`; per block the center and oriented target ink size come from its `BoundsUcs` (oriented-AABB solve for rotated lines), angle preserved (`0` for upright columns).
 2. Per block → `TextSpec`:
    - `Row` / `RotatedLine` → one entity: `DBText` when single-line, plain, no forced stack; otherwise `MText` (`Attachment = MiddleCenter`, `Width = targetInkW`, `Rotation = AngleRad`, `LineSpacingFactor = 1.0`).
    - `UprightColumn` → default one `DBText` per member box (each char bbox fitted to its scaled target); optional single vertical `MText` when `TextStyleVertical` is set and the user enables it. This is the only "per-line → per-glyph" expansion; it is what keeps glyphs upright while still filling the rectangle.
@@ -454,10 +463,10 @@ Contract: selection rectangle in UCS is `[0, Wu] × [0, Hu]`.
    H'  = H × (targetInkH / h)
    WF' = WF × (targetInkW / w) × (h / targetInkH)
    ```
-   ≤ 2 rounds inside the same command; report `fitRounds`, final deviation, `verified = readback | analytic`.
-4. Tolerance: `max(0.05 unit, 0.2% × region dimension)` per axis; acceptance is on the **union AABB of all written entities** vs the picked rectangle.
-5. Entities: layer `OCR_TEXT` (auto-created), style `OCR_STYLE` (auto-created; **default `宋体 (SimSun)` TrueType**, fallback chain `SimSun → FangSong → Microsoft YaHei`; SHX preset `gbenor.shx + gbcbig.shx` selectable via `textStylePreset`), color ByLayer; all in **one transaction**, `doc.LockDocument()` when the host requires it.
-6. Escaping: MText `\ { }` escaped; DBText keeps `%%` sequences; Unicode `Φ ± °` written as-is after style font check.
+   `WF'` is clamped to `minWidthFactor` (default 0.75) so glyph width and character spacing are never over-compressed to match a narrow ink box (typical when narrow SHX strokes are rewritten with SimSun); when the floor is reached, horizontal overflow is accepted and the report flags `WidthLimited`. ≤ 2 rounds inside the same command; report `fitRounds`, final deviation, `verified = readback | analytic`.
+4. Tolerance: `max(0.05 unit, 0.2% × region dimension)` per axis; read-back measures each written entity in the UCS frame (using a transformed copy when the UCS is rotated) and refreshes geometry once per measurement sweep; acceptance is on the **union AABB of all written entities** vs the union AABB of the detected target ink boxes, not the selection rectangle. A correction round is applied in one document lock/transaction where the host supports batched adjustments.
+5. Entities: layer `OCR_TEXT` (auto-created), color ByLayer; **per-script text styles**: blocks whose recognized text contains CJK (ideographs, CJK punctuation, CJK compatibility symbols such as `㎡`, full-width forms) use `OCR_STYLE` (auto-created; **default `宋体 (SimSun)` TrueType**, SHX preset `gbenor.shx + gbcbig.shx` via `textStylePreset`), while Latin-only blocks (English letters, digits, symbols such as `Φ ± ° ×`) use `OCR_STYLE_EN` (auto-created; **default `Arial` TrueType**, `simplex.shx` preset via `textStylePresetEn`); both styles are created on demand and assigned per entity; all in **one transaction**, `doc.LockDocument()` when the host requires it.
+6. Escaping: MText `\ { }` escaped, `\S` stack sequences and `\P` vertical paragraph breaks preserved; DBText keeps `%%` sequences; Unicode `Φ ± °` written as-is after style font check. Vertical MText builds its paragraph breaks with `\P`, never raw newline characters.
 7. Rollback: emitter failure aborts the transaction (nothing written). `U` undoes the command; correction rounds are grouped into the command's undo step where supported, otherwise the prompt states how many `U` presses guarantee full removal.
 
 ### 6.8 Two-step cleanup (`OCRTEXT_CLEAN`)
@@ -465,7 +474,7 @@ Contract: selection rectangle in UCS is `[0, Wu] × [0, Hu]`.
 - Write-back stores a manifest per host: `%APPDATA%\OcrCad\sessions\<HostId>\last_write.json`:
   `{ "dwgPath", "savedAtUtc", "region", "written": [handles], "source": [handles], "sourceFingerprints": [...], "blocks": n }`.
 - `OCRTEXT_CLEAN` options: `[最近一次(L) / 选择会话(S) / 全部记录(A)]`, default 最近一次. Each handle is validated before deletion: still exists, same type category as recorded, layer unlocked, fingerprint (type + extents hash) unchanged; mismatches are skipped and listed.
-- One transaction, undoable; reports deleted/skipped. Prompt states the pending source count; deletion is never implied by writing.
+- One transaction, undoable; reports deleted/skipped. Prompt states the pending source count; deletion is never implied by writing. After a clean pass the manifest is rewritten to contain only skipped source handles that still exist in the drawing (modified or locked; so reopening the dialog shows remaining work), while handles that no longer exist are dropped; the manifest is removed entirely when nothing remains; failed/rolled-back erases leave the manifest unchanged.
 
 ### 6.9 Preview window (worker-side WPF, out of process)
 
@@ -515,10 +524,10 @@ Implemented commands: `ping`, `info`, `render_ocr` (render + preprocessing + OCR
 
 ## 8. Configuration, Logging, Commands
 
-- Settings: `%APPDATA%\OcrCad\settings.json` — `engine`, `lang`, `targetLongSidePx`, `layer`, `textStyle`, `textStylePreset` (`ttf-simsun` default | `shx-gb`), `showPreview`, `confidenceThreshold`, `workerPath`, `symbolMap`, `verticalMode` (`perChar` default | `mtextVertical`), `fontCalibration`, `previewOwnerHook`.
+- Settings: `%APPDATA%\OcrCad\settings.json` — `engine`, `lang`, `targetLongSidePx`, `layer`, `textStyle`, `textStylePreset` (`ttf-simsun` default | `shx-gb`), `textStyleEn`, `textStylePresetEn` (`ttf-arial` default | `shx-simplex`), `showPreview`, `confidenceThreshold`, `workerPath`, `symbolMap`, `verticalMode` (`perChar` default | `mtextVertical`), `fontCalibration`, `minWidthFactor` (default 0.75), `previewOwnerHook`. The ZWCAD Settings dialog edits the common subset (`layer`, `textStyle`, `textStylePreset`, `textStyleEn`, `textStylePresetEn`, `targetLongSidePx`, `showPreview`, `textCorrection`, `textCorrectionThreshold`, `confidenceThreshold`, `minWidthFactor`); all fields remain JSON-editable.
 - Log: `%APPDATA%\OcrCad\logs\ocrcad-yyyyMMdd.log`; default logs counts/timings/deviations only; full text only when `debugText=true`.
 - Commands (identical on every host): `OCRTEXT`, `OCRTEXT_SETTINGS`, `OCRTEXT_CLEAN`, `OCRTEXT_INFO`, `OCRTEXT_RIBBON` (rebuild the ribbon tab; listed by `OCRTEXT_INFO`).
-- `OCRTEXT_INFO` prints: adapter id/version, host version, probe-detected TFM, capabilities, worker path + ping latency, engine, settings/manifest paths, last manifest summary.
+- `OCRTEXT_SETTINGS` opens the ZWCAD settings dialog (falls back to writing/printing the config when no STA UI is available); `OCRTEXT_CLEAN` runs the clean directly from the command line while the ribbon button shows the confirmation dialog first; `OCRTEXT_INFO` prints adapter id/version, host version, probe-detected TFM, capabilities, worker path + ping latency, engine, settings/manifest paths, last manifest summary (command-line only, no ribbon button).
 - `Initialize` is fully wrapped in try/catch + log (hosts swallow exceptions).
 
 ---

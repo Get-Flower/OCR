@@ -17,6 +17,7 @@ namespace OcrCad.HostBridge
         public ILog Log { get; set; }
         public OcrPipeline Pipeline { get; set; }
         public Func<bool> EnsureRibbon { get; set; }
+        public Func<bool> RebuildRibbon { get; set; }
         public Func<string> RibbonStatus { get; set; }
     }
 
@@ -57,6 +58,17 @@ namespace OcrCad.HostBridge
             }
         }
 
+        /// <summary>Persists dialog-edited settings and rebuilds the pipeline so the next OCRTEXT uses them.</summary>
+        public static void ApplySettings(HostContext ctx, Settings settings)
+        {
+            if (ctx == null || settings == null) return;
+            settings.Save();
+            ctx.Settings = settings;
+            ctx.Pipeline = new OcrPipeline(ctx.Host, ctx.Sidecar, settings, ctx.Log);
+            if (ctx.Host != null) ctx.Host.Messages.Info("设置已保存，下一次识别立即生效。");
+            if (ctx.Log != null) ctx.Log.Info("Settings saved via dialog: " + Settings.DefaultSettingsPath);
+        }
+
         public static void RunClean(HostContext ctx)
         {
             if (ctx == null) return;
@@ -80,9 +92,20 @@ namespace OcrCad.HostBridge
             if (ctx == null) return;
             try
             {
-                bool ok = ctx.EnsureRibbon != null && ctx.EnsureRibbon();
-                if (ok) ctx.Host.Messages.Info("OCR 功能区面板已就绪。");
-                else ctx.Host.Messages.Warn("无法创建 OCR 功能区面板，请改用命令行 OCRTEXT。");
+                bool ok = ctx.RebuildRibbon != null
+                    ? ctx.RebuildRibbon()
+                    : (ctx.EnsureRibbon != null && ctx.EnsureRibbon());
+                if (ok)
+                {
+                    ctx.Host.Messages.Info("OCR 功能区面板已重建。");
+                }
+                else
+                {
+                    string status = ctx.RibbonStatus != null ? ctx.RibbonStatus() : "";
+                    ctx.Host.Messages.Warn("OCR 功能区面板未能重建"
+                        + (string.IsNullOrEmpty(status) ? "" : "（" + status + "）")
+                        + "；请改用命令行 OCRTEXT，或重新 NETLOAD / 重启 ZWCAD 后再执行 OCRTEXT_RIBBON。");
+                }
             }
             catch (Exception ex)
             {

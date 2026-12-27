@@ -180,6 +180,46 @@ namespace OcrCad.Core.Tests
         }
 
         [Fact]
+        public void ContainsCjk_DetectsChineseScriptOnly()
+        {
+            Assert.True(LayoutEngine.ContainsCjk("中文"));
+            Assert.True(LayoutEngine.ContainsCjk("2.5㎡"));
+            Assert.True(LayoutEngine.ContainsCjk("，"));
+            Assert.False(LayoutEngine.ContainsCjk("Φ25 NOTE"));
+            Assert.False(LayoutEngine.ContainsCjk("1x12C X 2.5mm² Cu/PVC/SWA/LSZH"));
+            Assert.False(LayoutEngine.ContainsCjk(""));
+            Assert.False(LayoutEngine.ContainsCjk(null));
+        }
+
+        [Fact]
+        public void VerticalRotatedLine_IsDetectedWithTopToBottomDirection()
+        {
+            var items = new List<OcrItem> { Item(50, 40, 120, 8, -90, "HELLO") };
+            List<TextBlock> blocks = LayoutEngine.Build(items, new LayoutOptions { DropIsolatedSingleChar = false });
+
+            Assert.Single(blocks);
+            Assert.Equal(TextBlockKind.RotatedLine, blocks[0].Kind);
+            Assert.Equal(-90.0, blocks[0].AngleRad * 180.0 / Math.PI, 1);
+            Assert.Equal("HELLO", blocks[0].Text);
+        }
+
+        [Fact]
+        public void VerticalCjkColumn_IsPromotedToUprightColumn()
+        {
+            var items = new List<OcrItem> { Item(50, 40, 120, 30, -90, "中文测") };
+            List<TextBlock> blocks = LayoutEngine.Build(items, new LayoutOptions { DropIsolatedSingleChar = false });
+
+            Assert.Single(blocks);
+            Assert.Equal(TextBlockKind.UprightColumn, blocks[0].Kind);
+            Assert.Equal("中文测", blocks[0].Text);
+            Assert.Equal(0.0, blocks[0].AngleRad);
+            Assert.Equal(3, blocks[0].MemberBoxes.Count);
+            Assert.True(blocks[0].MemberBoxes[0].Center.Y > blocks[0].MemberBoxes[1].Center.Y);
+            Assert.True(blocks[0].MemberBoxes[1].Center.Y > blocks[0].MemberBoxes[2].Center.Y);
+            Assert.True(blocks[0].NeedsConfirm);
+        }
+
+        [Fact]
         public void SameLineFragments_WithNoisyAngles_AreMergedByPostPass()
         {
             var items = new List<OcrItem>
@@ -259,6 +299,53 @@ namespace OcrCad.Core.Tests
             var high = new List<TextBlock> { Block("Φ2O", 0.95, 50, 10, 20, 10) };
             List<TextBlock> highNorm = AnnotationNormalizer.Normalize(high);
             Assert.Equal("Φ2O", highNorm[0].Text);
+        }
+
+        [Fact]
+        public void Normalizer_DoesNotCorruptDimensionPrefixesOrLabels()
+        {
+            Assert.Equal("SR50", AnnotationNormalizer.ApplyNumericContext("SR50"));
+            Assert.Equal("B1", AnnotationNormalizer.ApplyNumericContext("B1"));
+            Assert.Equal("S1", AnnotationNormalizer.ApplyNumericContext("S1"));
+            Assert.Equal("Φ20", AnnotationNormalizer.ApplyNumericContext("Φ2O"));
+            Assert.Equal("10.5", AnnotationNormalizer.ApplyNumericContext("1O.5"));
+            Assert.False(AnnotationNormalizer.LooksNumericConfusable("SR50"));
+            Assert.False(AnnotationNormalizer.LooksNumericConfusable("B1"));
+            Assert.True(AnnotationNormalizer.LooksNumericConfusable("Φ2O"));
+
+            var lowDimension = new List<TextBlock> { Block("SR50", 0.6, 50, 10, 20, 10) };
+            List<TextBlock> normalized = AnnotationNormalizer.Normalize(lowDimension);
+            Assert.Equal("SR50", normalized[0].Text);
+            Assert.Equal(TextRole.Dimension, normalized[0].Role);
+
+            var lowLabel = new List<TextBlock> { Block("B1", 0.5, 50, 10, 10, 10) };
+            Assert.Equal("B1", AnnotationNormalizer.Normalize(lowLabel)[0].Text);
+        }
+
+        [Fact]
+        public void Normalizer_DoesNotRewriteTrailingSuffixLetters()
+        {
+            string[] suffixTokens = { "30S", "12S", "12B", "10l", "10I", "2Z", "10|" };
+            foreach (string token in suffixTokens)
+            {
+                Assert.Equal(token, AnnotationNormalizer.ApplyNumericContext(token));
+                Assert.False(AnnotationNormalizer.LooksNumericConfusable(token));
+            }
+
+            Assert.Equal("112", AnnotationNormalizer.ApplyNumericContext("1I2"));
+            Assert.Equal("185", AnnotationNormalizer.ApplyNumericContext("1B5"));
+            Assert.Equal("Φ20", AnnotationNormalizer.ApplyNumericContext("Φ2O"));
+            Assert.Equal("10.5", AnnotationNormalizer.ApplyNumericContext("1O.5"));
+
+            string[] inputs = { "10I", "30S", "12B", "2Z", "10l", "Φ2O", "1O.5", "1I2" };
+            foreach (string input in inputs)
+            {
+                Assert.Equal(
+                    !string.Equals(AnnotationNormalizer.ApplyNumericContext(input), input, StringComparison.Ordinal),
+                    AnnotationNormalizer.LooksNumericConfusable(input));
+                List<TextBlock> normalized = AnnotationNormalizer.Normalize(new List<TextBlock> { Block(input, 0.3, 50, 10, 20, 10) });
+                Assert.Equal(AnnotationNormalizer.ApplyNumericContext(input), normalized[0].Text);
+            }
         }
 
         [Fact]

@@ -75,13 +75,22 @@ namespace OcrCad.HostBridge
                     var tableForWrite = (AcDb.TextStyleTable)tr.GetObject(db.TextStyleTableId, AcDb.OpenMode.ForWrite);
                     var record = new AcDb.TextStyleTableRecord { Name = textStyle };
 
-                    // Default preset: SimSun TrueType (CJK capable). shx-gb selects the GB SHX pair.
+                    // Presets: ttf-simsun (default, CJK capable), shx-gb (GB SHX pair),
+                    // ttf-arial (Latin TrueType) and shx-simplex (Latin SHX).
                     if (string.Equals(preset, "shx-gb", StringComparison.OrdinalIgnoreCase))
                     {
                         var font = new AcFontDescriptor("gbenor.shx", false, false, 0, 0);
                         record.Font = font;
                         PropertyInfo bigFont = typeof(AcDb.TextStyleTableRecord).GetProperty("BigFontFileName", BindingFlags.Public | BindingFlags.Instance);
                         if (bigFont != null && bigFont.CanWrite) bigFont.SetValue(record, "gbcbig.shx", null);
+                    }
+                    else if (string.Equals(preset, "ttf-arial", StringComparison.OrdinalIgnoreCase))
+                    {
+                        record.Font = new AcFontDescriptor("Arial", false, false, 0, 34);
+                    }
+                    else if (string.Equals(preset, "shx-simplex", StringComparison.OrdinalIgnoreCase))
+                    {
+                        record.Font = new AcFontDescriptor("simplex.shx", false, false, 0, 0);
                     }
                     else
                     {

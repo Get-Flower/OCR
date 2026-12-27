@@ -143,6 +143,13 @@ namespace OcrCad.Core.Tests
                 Assert.Equal(2, clean.Skipped);
                 Assert.Contains("missing1", clean.SkippedHandles);
                 Assert.Equal(2, clean.SkippedHandles.Count);
+
+                SessionManifest remaining = SessionManifestStore.LoadLast("Reference");
+                Assert.NotNull(remaining);
+                Assert.Single(remaining.Source);
+                Assert.Contains("2B", remaining.Source);
+                Assert.DoesNotContain("missing1", remaining.Source);
+                Assert.Equal("curve:changed", remaining.SourceFingerprints[0]);
             }
             finally
             {
@@ -235,6 +242,287 @@ namespace OcrCad.Core.Tests
                 string path = SessionManifestStore.LastWritePath("Reference");
                 if (File.Exists(path)) File.Delete(path);
             }
+        }
+
+        [Fact]
+        public void PeekClean_NoManifest_ReportsMissing()
+        {
+            string manifestPath = SessionManifestStore.LastWritePath("Reference");
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            try
+            {
+                var host = new InMemoryHost();
+                CleanPreview preview = MakePipeline(host, new FakeSidecar(), new Settings()).PeekClean();
+
+                Assert.False(preview.ManifestFound);
+                Assert.False(preview.WrongDocument);
+                Assert.Equal(0, preview.SourceCount);
+                Assert.Equal(0, preview.WrittenCount);
+                Assert.Equal("Reference.dwg", preview.CurrentDocument);
+            }
+            finally
+            {
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            }
+        }
+
+        [Fact]
+        public void PeekClean_SavedManifest_ReportsCountsAndDocumentMismatch()
+        {
+            string manifestPath = SessionManifestStore.LastWritePath("Reference");
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            try
+            {
+                var manifest = new SessionManifest
+                {
+                    HostId = "Reference",
+                    DwgPath = "Reference.dwg",
+                    WidthUcs = 120,
+                    HeightUcs = 30,
+                    Blocks = 2
+                };
+                manifest.Written.Add("W1");
+                manifest.Written.Add("W2");
+                manifest.Source.Add("S1");
+                manifest.Source.Add("S2");
+                manifest.Source.Add("S3");
+                SessionManifestStore.SaveLast(manifest);
+
+                var host = new InMemoryHost();
+                CleanPreview preview = MakePipeline(host, new FakeSidecar(), new Settings()).PeekClean();
+
+                Assert.True(preview.ManifestFound);
+                Assert.False(preview.WrongDocument);
+                Assert.Equal("Reference.dwg", preview.ManifestDocument);
+                Assert.Equal("Reference.dwg", preview.CurrentDocument);
+                Assert.Equal(2, preview.WrittenCount);
+                Assert.Equal(3, preview.SourceCount);
+                Assert.Equal(2, preview.Blocks);
+                Assert.Equal(120, preview.WidthUcs, 6);
+                Assert.Equal(30, preview.HeightUcs, 6);
+                Assert.False(string.IsNullOrEmpty(preview.SavedAtUtc));
+
+                manifest.DwgPath = "OtherDrawing.dwg";
+                SessionManifestStore.SaveLast(manifest);
+                CleanPreview mismatch = MakePipeline(host, new FakeSidecar(), new Settings()).PeekClean();
+                Assert.True(mismatch.WrongDocument);
+                Assert.Equal("OtherDrawing.dwg", mismatch.ManifestDocument);
+                Assert.Equal("Reference.dwg", mismatch.CurrentDocument);
+            }
+            finally
+            {
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            }
+        }
+
+        [Fact]
+        public void FullPipeline_AssignsChineseAndEnglishStylesFromSettings()
+        {
+            string manifestPath = SessionManifestStore.LastWritePath("Reference");
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            try
+            {
+                var host = new InMemoryHost { NextRegion = MakeRegion(120, 30), NextCapture = MakeCapture() };
+                var sidecar = new FakeSidecar
+                {
+                    RenderResult = RenderResult(
+                        PixelItem(10, 8, 34, 18, "Φ25", 0.96),
+                        PixelItem(50, 22, 80, 30, "中文", 0.96))
+                };
+                var settings = new Settings
+                {
+                    ShowPreview = false,
+                    TargetLongSidePx = 3000,
+                    Layer = "OCR_TEXT",
+                    TextStyle = "ZH_STYLE",
+                    TextStylePreset = "shx-gb",
+                    TextStyleEn = "EN_STYLE",
+                    TextStylePresetEn = "ttf-arial"
+                };
+                RunSummary summary = MakePipeline(host, sidecar, settings).RunOcrText();
+
+                Assert.Equal(2, summary.WrittenCount);
+                TextSpec en = host.EmittedSpecs.Find(s => s.Text == "Φ25");
+                TextSpec zh = host.EmittedSpecs.Find(s => s.Text == "中文");
+                Assert.NotNull(en);
+                Assert.NotNull(zh);
+                Assert.Equal("EN_STYLE", en.TextStyle);
+                Assert.Equal("ttf-arial", en.TextStylePreset);
+                Assert.Equal("ZH_STYLE", zh.TextStyle);
+                Assert.Equal("shx-gb", zh.TextStylePreset);
+            }
+            finally
+            {
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            }
+        }
+
+        [Fact]
+        public void FullPipeline_WidthLimitedFit_ReportsWidthFactorFloorInsteadOfDeviationWarning()
+        {
+            string manifestPath = SessionManifestStore.LastWritePath("Reference");
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            try
+            {
+                var host = new InMemoryHost
+                {
+                    NextRegion = MakeRegion(120, 30),
+                    NextCapture = MakeCapture(),
+                    SimulatedWidthRatio = 2.0
+                };
+                var sidecar = new FakeSidecar
+                {
+                    RenderResult = RenderResult(PixelItem(10, 8, 34, 18, "Φ25", 0.96))
+                };
+                var settings = new Settings { ShowPreview = false, TargetLongSidePx = 3000, Layer = "OCR_TEXT" };
+                RunSummary summary = MakePipeline(host, sidecar, settings).RunOcrText();
+
+                Assert.Equal(1, summary.WrittenCount);
+                Assert.True(summary.FitWidthLimited);
+                Assert.False(summary.FitOk);
+                Assert.Equal(0.75, host.SimulatedEntities[0].CurrentWidthFactor, 6);
+                Assert.Contains(host.Messages.Warnings, w => w.Contains("最小宽度因子"));
+                Assert.DoesNotContain(host.Messages.Warnings, w => w.Contains("拟合偏差超出容差"));
+            }
+            finally
+            {
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            }
+        }
+
+        [Fact]
+        public void Clean_AllHandlesAlreadyGone_RemovesManifest()
+        {
+            string manifestPath = SessionManifestStore.LastWritePath("Reference");
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            try
+            {
+                var manifest = new SessionManifest { HostId = "Reference", DwgPath = "Reference.dwg" };
+                manifest.Source.Add("missing1");
+                manifest.Source.Add("missing2");
+                manifest.SourceFingerprints.Add("curve:a");
+                manifest.SourceFingerprints.Add("curve:b");
+                SessionManifestStore.SaveLast(manifest);
+
+                var host = new InMemoryHost();
+                CleanSummary clean = MakePipeline(host, new FakeSidecar(), new Settings()).RunClean();
+
+                Assert.Equal(0, clean.Deleted);
+                Assert.Equal(2, clean.Skipped);
+                Assert.Null(SessionManifestStore.LoadLast("Reference"));
+                Assert.False(File.Exists(manifestPath));
+            }
+            finally
+            {
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            }
+        }
+
+        [Fact]
+        public void Clean_AllDeleted_RemovesManifest()
+        {
+            string manifestPath = SessionManifestStore.LastWritePath("Reference");
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            try
+            {
+                var manifest = new SessionManifest { HostId = "Reference", DwgPath = "Reference.dwg" };
+                manifest.Source.Add("S1");
+                manifest.SourceFingerprints.Add("curve:ok");
+                SessionManifestStore.SaveLast(manifest);
+
+                var host = new InMemoryHost();
+                CleanSummary clean = MakePipeline(host, new FakeSidecar(), new Settings()).RunClean();
+
+                Assert.Equal(1, clean.Deleted);
+                Assert.Equal(0, clean.Skipped);
+                Assert.Null(SessionManifestStore.LoadLast("Reference"));
+                Assert.False(File.Exists(manifestPath));
+            }
+            finally
+            {
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            }
+        }
+
+        [Fact]
+        public void Clean_EraseFailure_PropagatesFailedAndKeepsManifest()
+        {
+            const string hostId = "RefCleanFailure";
+            string manifestPath = SessionManifestStore.LastWritePath(hostId);
+            if (File.Exists(manifestPath)) File.Delete(manifestPath);
+            try
+            {
+                var manifest = new SessionManifest { HostId = hostId, DwgPath = "Reference.dwg" };
+                manifest.Source.Add("H1");
+                manifest.Source.Add("H2");
+                manifest.Source.Add("H3");
+                manifest.SourceFingerprints.Add("f1");
+                manifest.SourceFingerprints.Add("f2");
+                manifest.SourceFingerprints.Add("f3");
+                SessionManifestStore.SaveLast(manifest);
+
+                var inner = new InMemoryHost();
+                var eraser = new StubEraser();
+                var host = new EraserOverrideHost(inner, hostId, eraser);
+                OcrPipeline pipeline = new OcrPipeline(host, new FakeSidecar(), new Settings(), NullLog.Instance);
+
+                // Even if a custom eraser reports stale skipped counts alongside Failed, RunClean must normalize them.
+                eraser.Report = new EraseReport { Requested = 3, Deleted = 0, Skipped = 2, Failed = true };
+                eraser.Report.SkippedHandles.Add("H2");
+                eraser.Report.Reasons.Add("Erase failed (transaction rolled back): boom");
+
+                CleanSummary failed = pipeline.RunClean();
+
+                Assert.True(failed.ManifestFound);
+                Assert.False(failed.WrongDocument);
+                Assert.True(failed.Failed);
+                Assert.Equal(0, failed.Deleted);
+                Assert.Equal(0, failed.Skipped);
+                Assert.Empty(failed.SkippedHandles);
+                Assert.NotEmpty(inner.Messages.Errors);
+                Assert.False(inner.Messages.ContainsInfo("OCRTEXT_CLEAN: 请求"));
+                Assert.Equal(3, SessionManifestStore.LoadLast(hostId).Source.Count);
+
+                CleanPreview afterFailure = pipeline.PeekClean();
+                Assert.True(afterFailure.ManifestFound);
+                Assert.Equal(3, afterFailure.SourceCount);
+            }
+            finally
+            {
+                SessionManifestStore.DeleteLast(hostId);
+            }
+        }
+
+        private sealed class StubEraser : ISourceEraser
+        {
+            public EraseReport Report { get; set; } = new EraseReport();
+            public EraseReport Erase(IReadOnlyList<EntityRef> handles, EraseOptions options) { return Report; }
+        }
+
+        private sealed class EraserOverrideHost : ICadHost
+        {
+            private readonly ICadHost _inner;
+            public EraserOverrideHost(ICadHost inner, string hostId, ISourceEraser eraser)
+            {
+                _inner = inner;
+                HostId = hostId;
+                SourceEraser = eraser;
+            }
+
+            public string HostId { get; }
+            public string HostVersion { get { return _inner.HostVersion; } }
+            public HostCapabilities Capabilities { get { return _inner.Capabilities; } }
+            public string AdapterVersion { get { return _inner.AdapterVersion; } }
+            public string AdapterDirectory { get { return _inner.AdapterDirectory; } }
+            public IHostDocument ActiveDocument { get { return _inner.ActiveDocument; } }
+            public IUserMessenger Messages { get { return _inner.Messages; } }
+            public IProgressSink Progress { get { return _inner.Progress; } }
+            public IRegionPicker RegionPicker { get { return _inner.RegionPicker; } }
+            public ISceneSource SceneSource { get { return _inner.SceneSource; } }
+            public ITextEmitter TextEmitter { get { return _inner.TextEmitter; } }
+            public IExtentsProbe ExtentsProbe { get { return _inner.ExtentsProbe; } }
+            public ISourceEraser SourceEraser { get; }
+            public IStyleServices StyleServices { get { return _inner.StyleServices; } }
         }
 
         [Fact]

@@ -33,7 +33,26 @@ namespace OcrCad.HostBridge
             AcDb.Database db = doc.Database;
 
             _styles.EnsureLayer(options.Layer, 7);
-            _styles.EnsureTextStyle(options.TextStyle, string.IsNullOrEmpty(options.TextStylePreset) ? "ttf-simsun" : options.TextStylePreset);
+            string defaultPreset = string.IsNullOrEmpty(options.TextStylePreset) ? "ttf-simsun" : options.TextStylePreset;
+
+            // Each entity may carry its own text style (Chinese vs English font); create all needed
+            // styles once before the write transaction.
+            var stylePresets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            RegisterStyle(stylePresets, options.TextStyle, defaultPreset);
+            for (int i = 0; i < specs.Count; i++)
+            {
+                TextSpec spec = specs[i];
+                if (spec == null) continue;
+                RegisterStyle(
+                    stylePresets,
+                    StyleName(spec.TextStyle, options.TextStyle),
+                    string.IsNullOrEmpty(spec.TextStylePreset) ? defaultPreset : spec.TextStylePreset);
+            }
+
+            foreach (KeyValuePair<string, string> pair in stylePresets)
+            {
+                _styles.EnsureTextStyle(pair.Key, pair.Value);
+            }
 
             AcGe.Matrix3d ucs = AcGe.Matrix3d.Identity;
             try
@@ -49,12 +68,17 @@ namespace OcrCad.HostBridge
             using (AcDb.Transaction tr = db.TransactionManager.StartTransaction())
             {
                 var styleTable = (AcDb.TextStyleTable)tr.GetObject(db.TextStyleTableId, AcDb.OpenMode.ForRead);
-                if (!styleTable.Has(options.TextStyle))
+                var styleIds = new Dictionary<string, AcDb.ObjectId>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, string> pair in stylePresets)
                 {
-                    throw new InvalidOperationException("Text style not available: " + options.TextStyle);
+                    if (!styleTable.Has(pair.Key))
+                    {
+                        throw new InvalidOperationException("Text style not available: " + pair.Key);
+                    }
+
+                    styleIds[pair.Key] = styleTable[pair.Key];
                 }
 
-                AcDb.ObjectId styleId = styleTable[options.TextStyle];
                 var space = (AcDb.BlockTableRecord)tr.GetObject(db.CurrentSpaceId, AcDb.OpenMode.ForWrite);
 
                 for (int i = 0; i < specs.Count; i++)
@@ -65,6 +89,11 @@ namespace OcrCad.HostBridge
                     AcGe.Point3d location = MapLocalToWcs(options.Region, spec.CenterUcs, ucs);
                     double rotation = spec.AngleRad + options.UcsRotationRad;
                     AcDb.Entity entity;
+                    AcDb.ObjectId styleId;
+                    if (!styleIds.TryGetValue(StyleName(spec.TextStyle, options.TextStyle), out styleId))
+                    {
+                        styleId = styleTable[options.TextStyle];
+                    }
 
                     if (spec.UseMText)
                     {
@@ -138,6 +167,13 @@ namespace OcrCad.HostBridge
                     continue;
                 }
 
+                if (c == '\\' && i + 1 < text.Length && text[i + 1] == 'P')
+                {
+                    sb.Append("\\P");
+                    i += 2;
+                    continue;
+                }
+
                 if (c == '\\') sb.Append("\\\\");
                 else if (c == '{') sb.Append("\\{");
                 else if (c == '}') sb.Append("\\}");
@@ -146,6 +182,17 @@ namespace OcrCad.HostBridge
             }
 
             return sb.ToString();
+        }
+
+        private static string StyleName(string preferred, string fallback)
+        {
+            return string.IsNullOrEmpty(preferred) ? (fallback ?? "") : preferred;
+        }
+
+        private static void RegisterStyle(Dictionary<string, string> styles, string name, string preset)
+        {
+            string key = name ?? "";
+            if (!styles.ContainsKey(key)) styles[key] = preset ?? "";
         }
 
         private static AcGe.Point3d MapLocalToWcs(RegionContext region, Pt2 localUcs, AcGe.Matrix3d ucs)

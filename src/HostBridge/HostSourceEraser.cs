@@ -29,6 +29,12 @@ namespace OcrCad.HostBridge
             {
                 report.Skipped = handles.Count;
                 report.Reasons.Add("No active drawing.");
+                for (int i = 0; i < handles.Count; i++)
+                {
+                    string handle = handles[i] != null ? handles[i].Handle : null;
+                    if (!string.IsNullOrEmpty(handle)) report.SkippedHandles.Add(handle);
+                }
+
                 return report;
             }
 
@@ -36,6 +42,7 @@ namespace OcrCad.HostBridge
 
             try
             {
+                int deletedCount = 0;
                 using (doc.LockDocument())
                 using (AcDb.Transaction tr = db.TransactionManager.StartTransaction())
                 {
@@ -44,7 +51,7 @@ namespace OcrCad.HostBridge
                         EntityRef handleRef = handles[i];
                         if (handleRef == null || string.IsNullOrEmpty(handleRef.Handle))
                         {
-                            Skip(report, "?", "empty handle");
+                            Skip(report, "?", "empty handle", true);
                             continue;
                         }
 
@@ -53,14 +60,14 @@ namespace OcrCad.HostBridge
                         if (!long.TryParse(handleRef.Handle, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value)
                             || TryGetId(db, value, out id) == false)
                         {
-                            Skip(report, handleRef.Handle, "handle not found");
+                            Skip(report, handleRef.Handle, "handle not found", true);
                             continue;
                         }
 
                         AcDb.Entity ent = tr.GetObject(id, AcDb.OpenMode.ForWrite) as AcDb.Entity;
                         if (ent == null)
                         {
-                            Skip(report, handleRef.Handle, "not an entity");
+                            Skip(report, handleRef.Handle, "not an entity", true);
                             continue;
                         }
 
@@ -90,26 +97,34 @@ namespace OcrCad.HostBridge
                         }
 
                         ent.Erase();
-                        report.Deleted++;
+                        deletedCount++;
                     }
 
                     tr.Commit();
+                    report.Deleted = deletedCount;
                 }
             }
             catch (Exception ex)
             {
                 _log.Error("Erase failed", ex);
-                report.Reasons.Add("Erase failed: " + ex.Message);
+                report.Deleted = 0;
+                report.Skipped = 0;
+                report.SkippedHandles.Clear();
+                report.GoneHandles.Clear();
+                report.Reasons.Clear();
+                report.Failed = true;
+                report.Reasons.Add("Erase failed (transaction rolled back): " + ex.Message);
             }
 
             return report;
         }
 
-        private static void Skip(EraseReport report, string handle, string reason)
+        private static void Skip(EraseReport report, string handle, string reason, bool gone = false)
         {
             report.Skipped++;
             report.SkippedHandles.Add(handle);
             report.Reasons.Add(handle + ": " + reason);
+            if (gone) report.GoneHandles.Add(handle);
         }
 
         private static bool TryGetId(AcDb.Database db, long handleValue, out AcDb.ObjectId id)

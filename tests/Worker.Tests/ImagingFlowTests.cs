@@ -42,6 +42,47 @@ namespace OcrCad.Worker.Tests
         }
 
         [Fact]
+        public void InkBoxRefiner_TightensAxisAlignedQuadToInkComponents()
+        {
+            double[] quad = { 10, 5, 110, 5, 110, 55, 10, 55 };
+            var components = new List<PixelMask.Component>
+            {
+                new PixelMask.Component { MinX = 18, MinY = 20, MaxX = 48, MaxY = 42 },
+                new PixelMask.Component { MinX = 60, MinY = 17, MaxX = 98, MaxY = 44 },
+                new PixelMask.Component { MinX = 18, MinY = 200, MaxX = 40, MaxY = 220 }
+            };
+
+            double[] tight = InkBoxRefiner.Tighten(quad, components, 1);
+
+            Assert.Equal(19, tight[0], 6);
+            Assert.Equal(18, tight[1], 6);
+            Assert.Equal(97, tight[2], 6);
+            Assert.Equal(18, tight[3], 6);
+            Assert.Equal(97, tight[4], 6);
+            Assert.Equal(43, tight[5], 6);
+            Assert.Equal(19, tight[6], 6);
+            Assert.Equal(43, tight[7], 6);
+        }
+
+        [Fact]
+        public void InkBoxRefiner_KeepsRotatedOrEmptyQuads()
+        {
+            double[] rotated = { 10, 10, 90, 50, 70, 90, -10, 50 };
+            var components = new List<PixelMask.Component>
+            {
+                new PixelMask.Component { MinX = 20, MinY = 30, MaxX = 50, MaxY = 60 }
+            };
+            Assert.Same(rotated, InkBoxRefiner.Tighten(rotated, components, 1));
+
+            double[] axis = { 0, 0, 100, 0, 100, 40, 0, 40 };
+            var outside = new List<PixelMask.Component>
+            {
+                new PixelMask.Component { MinX = 200, MinY = 200, MaxX = 230, MaxY = 230 }
+            };
+            Assert.Same(axis, InkBoxRefiner.Tighten(axis, outside, 0));
+        }
+
+        [Fact]
         public void Preprocessor_RemovesLongLines_AndKeepsGlyphStrokes()
         {
             using (SKBitmap bitmap = DrawLines(1200, 300, delegate(SKCanvas canvas, SKPaint paint)

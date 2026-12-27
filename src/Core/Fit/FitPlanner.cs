@@ -9,12 +9,22 @@ namespace OcrCad.Core.Fit
     public sealed class FitOptions
     {
         public string Layer { get; set; } = "OCR_TEXT";
+        /// <summary>Text style for blocks containing CJK characters (Chinese font).</summary>
         public string TextStyle { get; set; } = "OCR_STYLE";
         public string TextStylePreset { get; set; } = "ttf-simsun";
+        /// <summary>Text style for Latin-only blocks (English font: letters, digits, symbols).</summary>
+        public string TextStyleEn { get; set; } = "OCR_STYLE_EN";
+        public string TextStylePresetEn { get; set; } = "ttf-arial";
         public string VerticalMode { get; set; } = "perChar";
         public bool AllowMText { get; set; } = true;
         public bool AllowVerticalMText { get; set; }
         public double InkHeightRatio { get; set; } = 0.85;
+        /// <summary>
+        /// Lower bound of the width factor correction: text is never squeezed below this ratio to fit
+        /// a narrow ink box, so glyph width and character spacing keep a natural proportion. Width
+        /// overflow beyond the ink box is accepted when the bound is reached.
+        /// </summary>
+        public double MinWidthFactor { get; set; } = 0.75;
         public double ToleranceUnitsMin { get; set; } = 0.05;
         public double ToleranceFraction { get; set; } = 0.002;
         public int MaxCorrectionRounds { get; set; } = 2;
@@ -175,10 +185,15 @@ namespace OcrCad.Core.Fit
             string text = block.Text;
             if (ShouldUseVerticalMText(block, opts))
             {
-                text = string.Join("\n", SplitCharacters(text));
+                text = JoinVerticalCharacters(SplitCharacters(text));
                 useMText = true;
             }
+            else if (useMText)
+            {
+                text = EscapeLiteralParagraphMarkers(text);
+            }
 
+            bool cjk = LayoutEngine.ContainsCjk(block.Text);
             var spec = new TextSpec
             {
                 CenterUcs = new Pt2(centerU, centerV),
@@ -188,7 +203,9 @@ namespace OcrCad.Core.Fit
                 InitialHeight = targetInkH / Math.Max(0.05, opts.InkHeightRatio),
                 InitialWidthFactor = 1.0,
                 Text = text,
-                UseMText = useMText
+                UseMText = useMText,
+                TextStyle = ResolveStyle(cjk ? opts.TextStyle : opts.TextStyleEn, opts.TextStyle),
+                TextStylePreset = ResolveStyle(cjk ? opts.TextStylePreset : opts.TextStylePresetEn, opts.TextStylePreset)
             };
 
             plan.Units.Add(new FitUnit
@@ -249,6 +266,7 @@ namespace OcrCad.Core.Fit
                 }
 
                 if (string.IsNullOrEmpty(chunk)) continue;
+                bool chunkCjk = LayoutEngine.ContainsCjk(chunk);
                 var spec = new TextSpec
                 {
                     CenterUcs = new Pt2(centerU, centerV),
@@ -258,7 +276,9 @@ namespace OcrCad.Core.Fit
                     InitialHeight = targetH / Math.Max(0.05, opts.InkHeightRatio),
                     InitialWidthFactor = 1.0,
                     Text = chunk,
-                    UseMText = opts.AllowMText && chunk.Length > 1
+                    UseMText = opts.AllowMText && chunk.Length > 1,
+                    TextStyle = ResolveStyle(chunkCjk ? opts.TextStyle : opts.TextStyleEn, opts.TextStyle),
+                    TextStylePreset = ResolveStyle(chunkCjk ? opts.TextStylePreset : opts.TextStylePresetEn, opts.TextStylePreset)
                 };
 
                 plan.Units.Add(new FitUnit
@@ -275,6 +295,11 @@ namespace OcrCad.Core.Fit
             }
         }
 
+        private static string ResolveStyle(string preferred, string fallback)
+        {
+            return string.IsNullOrEmpty(preferred) ? fallback : preferred;
+        }
+
         private static List<string> SplitCharacters(string text)
         {
             var chars = new List<string>();
@@ -285,6 +310,60 @@ namespace OcrCad.Core.Fit
             }
 
             return chars;
+        }
+
+        /// <summary>
+        /// Stacks vertical characters as MText paragraphs. Literal backslashes are escaped so they
+        /// cannot merge with the generated \P separators into accidental control sequences.
+        /// </summary>
+        private static string JoinVerticalCharacters(List<string> characters)
+        {
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < characters.Count; i++)
+            {
+                if (i > 0) sb.Append("\\P");
+                string c = characters[i];
+                if (c == "\\") sb.Append("\\\\");
+                else sb.Append(c);
+            }
+
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Escapes literal \P sequences that OCR may return (for example a path like C:\Program) so
+        /// MText shows them as text; generated tolerance stacks (\S...;) stay intact.
+        /// </summary>
+        private static string EscapeLiteralParagraphMarkers(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf("\\P", StringComparison.Ordinal) < 0) return text;
+            var sb = new System.Text.StringBuilder(text.Length + 8);
+            int i = 0;
+            while (i < text.Length)
+            {
+                if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] == 'S')
+                {
+                    int end = text.IndexOf(';', i + 2);
+                    if (end > i)
+                    {
+                        sb.Append(text, i, end - i + 1);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+
+                if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] == 'P')
+                {
+                    sb.Append("\\\\P");
+                    i += 2;
+                    continue;
+                }
+
+                sb.Append(text[i]);
+                i++;
+            }
+
+            return sb.ToString();
         }
 
         private static bool ContainsMTextOnlyContent(string text)

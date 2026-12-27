@@ -12,6 +12,8 @@ namespace OcrCad.Core.Fit
         public bool Planned { get; set; }
         public bool Emitted { get; set; }
         public bool WithinTolerance { get; set; }
+        /// <summary>True when the width factor was clamped to MinWidthFactor (text may be wider than the ink box).</summary>
+        public bool WidthLimited { get; set; }
         public int SpecCount { get; set; }
         public int EntityCount { get; set; }
         public int FitRounds { get; set; }
@@ -30,7 +32,8 @@ namespace OcrCad.Core.Fit
 
     /// <summary>
     /// Emits the fit plan once, reads back actual entity ink boxes and applies up to two
-    /// multiplication corrections. Falls back to analytic verification when read-back is unavailable.
+    /// multiplication corrections. Falls back to analytic verification only when read-back
+    /// never produced a measurement; mid-fit read-back failures keep the last measured deviation.
     /// </summary>
     public sealed class FitSolver
     {
@@ -75,28 +78,41 @@ namespace OcrCad.Core.Fit
             var references = new List<EntityRef>(entities);
             bool readbackAvailable = _probe != null && references.Count > 0 && references.Count == specs.Count;
             FitBounds bounds = default(FitBounds);
+            FitBounds lastMeasuredBounds = default(FitBounds);
             FitBounds targetBounds = ComputeTargetBounds(plan);
+            bool haveLastMeasurement = false;
+            bool readbackInterrupted = false;
             report.FitRounds = 0;
+            List<ExtentsBox> measuredBoxes = null;
+            double minWidthFactor = Math.Max(0.1, Math.Min(1.0, opts.MinWidthFactor));
+            bool widthLimited = false;
 
             if (readbackAvailable)
             {
                 for (int round = 0; round <= opts.MaxCorrectionRounds; round++)
                 {
-                    if (!TryMeasureAll(references, region, out bounds))
+                    if (!TryMeasureAll(references, region, out bounds, out measuredBoxes))
                     {
+                        if (haveLastMeasurement || report.FitRounds > 0) readbackInterrupted = true;
                         readbackAvailable = false;
                         break;
                     }
 
+                    lastMeasuredBounds = bounds;
+                    haveLastMeasurement = true;
                     ComputeDeviation(bounds, targetBounds, report);
                     if (report.WithinTolerance) break;
                     if (round == opts.MaxCorrectionRounds) break;
 
-                    bool adjusted = false;
+                    var adjustEntities = new List<EntityRef>();
+                    var adjustments = new List<FitAdjustment>();
+                    var targetIndices = new List<int>();
+                    var nextHeights = new List<double>();
+                    var nextWfs = new List<double>();
                     for (int i = 0; i < plan.Units.Count && i < references.Count; i++)
                     {
                         FitUnit unit = plan.Units[i];
-                        ExtentsBox measured = _probe.Measure(references[i], region);
+                        ExtentsBox measured = i < measuredBoxes.Count ? measuredBoxes[i] : default(ExtentsBox);
                         if (!measured.Valid || measured.Width <= 1e-12 || measured.Height <= 1e-12) continue;
 
                         TextSpec spec = unit.Spec;
@@ -108,43 +124,96 @@ namespace OcrCad.Core.Fit
                         if (double.IsNaN(newHeight) || double.IsInfinity(newHeight) || newHeight <= 0) continue;
                         if (double.IsNaN(newWf) || double.IsInfinity(newWf) || newWf <= 0) continue;
 
+                        // Never squeeze glyph width and character spacing below the configured floor;
+                        // accept horizontal overflow of the ink box instead of over-compressing.
+                        if (newWf < minWidthFactor)
+                        {
+                            newWf = minWidthFactor;
+                            widthLimited = true;
+                        }
+
+                        bool heightChanged = Math.Abs(newHeight - currentHeight) > 1e-6 * Math.Max(1.0, currentHeight);
+                        bool wfChanged = Math.Abs(newWf - currentWf) > 1e-6 * Math.Max(1.0, currentWf);
+                        if (!heightChanged && !wfChanged) continue;
+
                         var adjustment = new FitAdjustment
                         {
                             Height = newHeight,
                             WidthFactor = newWf,
                             Width = spec.UseMText ? Math.Max(1e-9, unit.TargetInkW) : (double?)null
                         };
-                        _probe.Adjust(references[i], adjustment);
-                        spec.InitialHeight = newHeight;
-                        spec.InitialWidthFactor = newWf;
-                        adjusted = true;
+                        adjustEntities.Add(references[i]);
+                        adjustments.Add(adjustment);
+                        targetIndices.Add(i);
+                        nextHeights.Add(newHeight);
+                        nextWfs.Add(newWf);
+                    }
+
+                    if (adjustEntities.Count == 0) break;
+
+                    List<bool> appliedFlags = ApplyAdjustments(adjustEntities, adjustments);
+                    int applied = 0;
+                    for (int k = 0; k < appliedFlags.Count && k < targetIndices.Count; k++)
+                    {
+                        if (!appliedFlags[k]) continue;
+                        TextSpec spec = plan.Units[targetIndices[k]].Spec;
+                        spec.InitialHeight = nextHeights[k];
+                        spec.InitialWidthFactor = nextWfs[k];
+                        applied++;
                     }
 
                     report.FitRounds = round + 1;
-                    if (!adjusted) break;
+                    if (applied == 0)
+                    {
+                        report.Notes.Add("No fit adjustments were applied; re-measured entities without further changes.");
+                        break;
+                    }
                 }
+            }
+
+            report.WidthLimited = widthLimited;
+            if (widthLimited)
+            {
+                report.Notes.Add("Width factor clamped to "
+                    + minWidthFactor.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
+                    + "; horizontal overflow is accepted to avoid over-compressing glyph width and spacing.");
             }
 
             if (readbackAvailable)
             {
-                if (TryMeasureAll(references, region, out bounds))
+                if (TryMeasureAll(references, region, out bounds, out measuredBoxes))
                 {
+                    lastMeasuredBounds = bounds;
+                    haveLastMeasurement = true;
                     ComputeDeviation(bounds, targetBounds, report);
                     report.Verified = "readback";
                 }
                 else
                 {
+                    if (haveLastMeasurement || report.FitRounds > 0) readbackInterrupted = true;
                     readbackAvailable = false;
                 }
             }
 
             if (!readbackAvailable)
             {
-                // Analytic verification: union AABB of the planned target ink boxes.
-                bounds = targetBounds;
-                ComputeDeviation(bounds, targetBounds, report);
-                report.Verified = "analytic";
-                report.Notes.Add("Extents read-back unavailable; verified analytically from the fit plan.");
+                if (haveLastMeasurement)
+                {
+                    // Never fabricate a zero deviation from targets once real measurements exist.
+                    ComputeDeviation(lastMeasuredBounds, targetBounds, report);
+                    report.Verified = "readback";
+                    report.Notes.Add(readbackInterrupted
+                        ? "Extents read-back failed during fitting; deviation reported from the last successful measurement."
+                        : "Extents read-back unavailable for confirmation sweep; deviation from the last measurement.");
+                }
+                else
+                {
+                    // Analytic verification: union AABB of the planned target ink boxes.
+                    bounds = targetBounds;
+                    ComputeDeviation(bounds, targetBounds, report);
+                    report.Verified = "analytic";
+                    report.Notes.Add("Extents read-back unavailable; verified analytically from the fit plan.");
+                }
             }
 
             report.Entities = references;
@@ -155,19 +224,85 @@ namespace OcrCad.Core.Fit
             return report;
         }
 
-        private bool TryMeasureAll(List<EntityRef> references, RegionContext region, out FitBounds union)
+        private List<bool> ApplyAdjustments(List<EntityRef> entities, List<FitAdjustment> adjustments)
+        {
+            var flags = new List<bool>(entities.Count);
+            IExtentsProbeBatch batch = _probe as IExtentsProbeBatch;
+            if (batch != null)
+            {
+                try
+                {
+                    IReadOnlyList<bool> results = batch.AdjustMany(entities, adjustments);
+                    for (int i = 0; i < entities.Count; i++) flags.Add(results != null && i < results.Count && results[i]);
+                    return flags;
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn("Batch extents adjustment failed: " + ex.Message);
+                    for (int i = 0; i < entities.Count; i++) flags.Add(false);
+                    return flags;
+                }
+            }
+
+            for (int i = 0; i < entities.Count; i++)
+            {
+                try
+                {
+                    _probe.Adjust(entities[i], adjustments[i]);
+                    flags.Add(true);
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn("Extents adjustment failed: " + ex.Message);
+                    flags.Add(false);
+                }
+            }
+            return flags;
+        }
+
+        private bool TryMeasureAll(List<EntityRef> references, RegionContext region, out FitBounds union, out List<ExtentsBox> boxes)
         {
             union = new FitBounds { MinU = double.MaxValue, MinV = double.MaxValue, MaxU = double.MinValue, MaxV = double.MinValue };
+            boxes = new List<ExtentsBox>(references.Count);
             int valid = 0;
-            for (int i = 0; i < references.Count; i++)
+            IExtentsProbeBatch batch = _probe as IExtentsProbeBatch;
+            bool sweepStarted = false;
+            try
             {
-                ExtentsBox box = _probe.Measure(references[i], region);
-                if (!box.Valid) continue;
-                valid++;
-                if (box.MinU < union.MinU) union.MinU = box.MinU;
-                if (box.MinV < union.MinV) union.MinV = box.MinV;
-                if (box.MaxU > union.MaxU) union.MaxU = box.MaxU;
-                if (box.MaxV > union.MaxV) union.MaxV = box.MaxV;
+                if (batch != null)
+                {
+                    batch.BeginSweep(region);
+                    sweepStarted = true;
+                }
+
+                for (int i = 0; i < references.Count; i++)
+                {
+                    ExtentsBox box;
+                    try
+                    {
+                        box = _probe.Measure(references[i], region);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.Warn("Extents measurement failed for " + references[i].Handle + ": " + ex.Message);
+                        box = new ExtentsBox { Valid = false };
+                    }
+                    boxes.Add(box);
+                    if (!box.Valid) continue;
+                    valid++;
+                    if (box.MinU < union.MinU) union.MinU = box.MinU;
+                    if (box.MinV < union.MinV) union.MinV = box.MinV;
+                    if (box.MaxU > union.MaxU) union.MaxU = box.MaxU;
+                    if (box.MaxV > union.MaxV) union.MaxV = box.MaxV;
+                }
+            }
+            finally
+            {
+                if (batch != null && sweepStarted)
+                {
+                    try { batch.EndSweep(); }
+                    catch (Exception ex) { _log.Warn("Extents sweep end failed: " + ex.Message); }
+                }
             }
 
             return valid == references.Count && valid > 0;

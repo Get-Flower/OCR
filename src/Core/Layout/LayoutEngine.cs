@@ -50,6 +50,10 @@ namespace OcrCad.Core.Layout
                 blocks.Add(upright[i]);
             }
 
+            // Single vertical boxes returned for upright CJK columns must stay upright: recover
+            // per-character member boxes so they are written one upright glyph at a time.
+            PromoteVerticalCjkColumns(blocks);
+
             // Second pass: merge blocks that the row/orientation pass kept apart even though they are
             // adjacent or slightly overlapping on the same visual line (e.g. one CAD line split into
             // several OCR boxes with noisy heights or angles).
@@ -61,6 +65,96 @@ namespace OcrCad.Core.Layout
             }
 
             return blocks;
+        }
+
+        private static void PromoteVerticalCjkColumns(List<TextBlock> blocks)
+        {
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                TextBlock block = blocks[i];
+                if (block == null || block.Excluded || block.Kind != TextBlockKind.RotatedLine) continue;
+                if (block.BoundsUcs == null || block.MemberBoxes.Count > 0) continue;
+                string text = (block.Text ?? "").Trim();
+                if (text.Length < 2 || !IsCjkDominant(text)) continue;
+                if (!IsTopToBottom(block.AngleRad)) continue;
+
+                Rect2 aabb = block.BoundsUcs.Aabb();
+                if (aabb.Height <= 1.2 * Math.Max(1e-9, aabb.Width)) continue;
+
+                double readingLength = block.BoundsUcs.Width;
+                double glyphWidth = block.BoundsUcs.Height;
+                if (readingLength <= 1e-9 || glyphWidth <= 1e-9) continue;
+                double ux = Math.Cos(block.AngleRad);
+                double uy = Math.Sin(block.AngleRad);
+                double step = readingLength / text.Length;
+                var members = new List<OrientedRect>(text.Length);
+                for (int k = 0; k < text.Length; k++)
+                {
+                    double offset = ((k + 0.5) / text.Length - 0.5) * readingLength;
+                    var center = new Pt2(block.BoundsUcs.Center.X + ux * offset, block.BoundsUcs.Center.Y + uy * offset);
+                    members.Add(new OrientedRect(center, glyphWidth, step, 0.0));
+                }
+
+                Rect2 union = members[0].Aabb();
+                for (int k = 1; k < members.Count; k++) union = union.Union(members[k].Aabb());
+                block.Kind = TextBlockKind.UprightColumn;
+                block.AngleRad = 0.0;
+                block.BoundsUcs = new OrientedRect(union.Center, union.Width, union.Height, 0.0);
+                block.MemberBoxes.Clear();
+                for (int k = 0; k < members.Count; k++) block.MemberBoxes.Add(members[k]);
+                block.NeedsConfirm = true;
+            }
+        }
+
+        private static bool IsTopToBottom(double angleRad)
+        {
+            double delta = LayoutMath.NormalizeAngle(angleRad + Math.PI * 0.5);
+            return Math.Abs(delta) <= 15.0 * Math.PI / 180.0;
+        }
+
+        private static bool IsCjkDominant(string text)
+        {
+            int cjk = 0;
+            int other = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (IsCjkChar(c)) cjk++;
+                else if (!char.IsWhiteSpace(c)) other++;
+            }
+
+            return cjk >= 2 && cjk >= other;
+        }
+
+        private static bool IsCjkChar(char c)
+        {
+            return (c >= 0x4E00 && c <= 0x9FFF)
+                || (c >= 0x3400 && c <= 0x4DBF)
+                || (c >= 0xF900 && c <= 0xFAFF);
+        }
+
+        /// <summary>
+        /// True when the text needs a CJK-capable font: ideographs, CJK punctuation, kana/bopomofo,
+        /// CJK compatibility symbols (e.g. ㎡), or full-width forms. Pure Latin, digits and symbols
+        /// (Φ ± ° × etc.) return false so they can use an English font.
+        /// </summary>
+        public static bool ContainsCjk(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (IsCjkChar(c)) return true;
+                if ((c >= 0x2E80 && c <= 0x303F)
+                    || (c >= 0x3040 && c <= 0x33FF)
+                    || (c >= 0xFE30 && c <= 0xFE4F)
+                    || (c >= 0xFF00 && c <= 0xFFEF))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static void MergeAdjacentBlocks(List<TextBlock> blocks, LayoutOptions options)
