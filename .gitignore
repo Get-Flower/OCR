@@ -1,8 +1,8 @@
 bin/
 obj/
 deploy/
-build/deploy/
-build/out/
+build/
+tmp_*.png
 *.user
 *.suo
 .vs/

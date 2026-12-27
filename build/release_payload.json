@@ -1,7 +1,0 @@
-{
-  "tag_name": "v0.9.1",
-  "name": "v0.9.1 发布：修复箭头误识别并优化预览",
-  "body": "## 更新内容\n\n- 预处理剔除斜向长引线与空心三角箭头，箭头不再被识别成多余字符导致写回文字变长\n- 预览右侧只绘制文字框，不再叠加红字；悬停显示识别文本\n- 双击编辑框字号固定 13px，不随视口缩放\n- README 改为中文\n\n## 验证\n\n- 构建 0 警告 0 错误\n- Core.Tests 95 项、Worker.Tests 49 项全部通过，FakeHost 端到端 PASS\n- 适用：ZWCAD 2026 zh-CN / Windows x64",
-  "draft": false,
-  "prerelease": false
-}
