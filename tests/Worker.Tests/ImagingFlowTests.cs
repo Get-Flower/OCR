@@ -83,6 +83,91 @@ namespace OcrCad.Worker.Tests
         }
 
         [Fact]
+        public void Preprocessor_RemovesOpenArrowheadAttachedToVerticalLeader()
+        {
+            using (SKBitmap bitmap = DrawLines(1400, 320, delegate(SKCanvas canvas, SKPaint paint)
+            {
+                paint.Style = SKPaintStyle.Stroke;
+                paint.StrokeWidth = 5;
+                float cx = 707f;
+                var tri = new SKPath();
+                tri.MoveTo(cx, 70);
+                tri.LineTo(cx - 26, 135);
+                tri.LineTo(cx + 26, 135);
+                tri.Close();
+                canvas.DrawPath(tri, paint);
+                canvas.DrawLine(cx, 135, cx, 315, paint);
+            }))
+            {
+                using (PreprocessResult prep = Preprocessor.Run(bitmap, 60))
+                {
+                    Assert.Equal(1, prep.RemovedArrowheads);
+                }
+            }
+        }
+
+        [Fact]
+        public void Preprocessor_RemovesDiagonalLeaderLineWithArrowhead()
+        {
+            using (SKBitmap bitmap = DrawLines(1400, 320, delegate(SKCanvas canvas, SKPaint paint)
+            {
+                paint.Style = SKPaintStyle.Stroke;
+                paint.StrokeWidth = 5;
+                float cx = 707f;
+                var tri = new SKPath();
+                tri.MoveTo(cx, 70);
+                tri.LineTo(cx - 26, 135);
+                tri.LineTo(cx + 26, 135);
+                tri.Close();
+                canvas.DrawPath(tri, paint);
+                canvas.DrawLine(cx, 135, cx - 130, 315, paint);
+            }))
+            {
+                using (PreprocessResult prep = Preprocessor.Run(bitmap, 60))
+                {
+                    Assert.True(prep.RemovedLinePixels > 0);
+                    Assert.Equal(0, PixelMask.FromBitmap(prep.OcrBitmap).CountInk());
+                }
+            }
+        }
+
+        [Fact]
+        public void IsTriangularOutline_DistinguishesArrowFromGlyphHoles()
+        {
+            using (SKBitmap bitmap = DrawLines(400, 200, delegate(SKCanvas canvas, SKPaint paint)
+            {
+                using (var font = new SKFont(SKTypeface.FromFamilyName("Arial"), 78))
+                {
+                    canvas.DrawText("AO", 30, 130, SKTextAlign.Left, font, paint);
+                }
+
+                paint.Style = SKPaintStyle.Stroke;
+                paint.StrokeWidth = 5;
+                var tri = new SKPath();
+                tri.MoveTo(300, 60);
+                tri.LineTo(274, 125);
+                tri.LineTo(326, 125);
+                tri.Close();
+                canvas.DrawPath(tri, paint);
+            }))
+            {
+                PixelMask mask = PixelMask.FromBitmap(bitmap);
+                int triangles = 0;
+                int glyphHoles = 0;
+                foreach (PixelMask.Component c in mask.FindComponents())
+                {
+                    if (c.Area < 200) continue;
+                    bool triangular = mask.IsTriangularOutline(c, 4);
+                    if (c.MinX >= 270) { Assert.True(triangular, "arrowhead at " + c.MinX + "," + c.MinY); triangles++; }
+                    else { Assert.False(triangular, "glyph at " + c.MinX + "," + c.MinY); glyphHoles++; }
+                }
+
+                Assert.Equal(1, triangles);
+                Assert.True(glyphHoles >= 2);
+            }
+        }
+
+        [Fact]
         public void Preprocessor_RemovesLongLines_AndKeepsGlyphStrokes()
         {
             using (SKBitmap bitmap = DrawLines(1200, 300, delegate(SKCanvas canvas, SKPaint paint)

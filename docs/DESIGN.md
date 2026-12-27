@@ -1,6 +1,6 @@
 # CAD Text Restoration (OCR) Plugin — Design Specification
 
-- Status: v0.9 (M0–M5 implemented and verified on this machine except live ZWCAD GUI smoke and real-corpus accuracy; ZWCAD-first)
+- Status: v0.9.1 (M0–M5 implemented and verified on this machine except live ZWCAD GUI smoke and real-corpus accuracy; ZWCAD-first)
 - Scope: 识别 PDF→DWG 转换产生的矢量散线文字，按识别框原位 1:1 尺寸逐行写回可编辑文字实体（不随框选矩形拉伸）；ZWCAD 为主宿主，其余 CAD 保留适配接口
 - Workspace: `L:/ocr`
 - Naming rule: 所有目录、文件、类型、命令名均为英文；源码注释全英文
@@ -18,6 +18,7 @@
 | v0.7 | Ribbon simplified to three buttons (`识别文字` / `设置` / `清理源图元`): the Info button and its icons are removed (`OCRTEXT_INFO` stays command-line only); `设置` opens a modal WPF settings dialog (`Ui/SettingsWindow.cs`, common options only, advanced JSON keys preserved) that saves and rebuilds the pipeline immediately (`CommandFacade.ApplySettings`); `清理源图元` opens a modal confirmation dialog (`Ui/CleanWindow.cs`) backed by `OcrPipeline.PeekClean()` showing manifest drawing/time/counts/region plus document-match status, then runs `RunClean` after explicit confirmation and lists deleted/skipped results; non-STA hosts fall back to command-line behaviour; `Settings.Clone`, `CleanPreview` and related tests added |
 | v0.8 | Defect-fix release: scene capture fixes (ellipse axes no longer double-scaled, region tests in UCS frame so rotated UCS cannot record out-of-region OCRTEXT_CLEAN handles, hidden/frozen layer filtering, Xline/Ray handled before extents check, block attributes/dimension/leader/raster-image/wipeout/MLeader occluder handling); OCR quad reading direction preserved through inverse rotation and single-box vertical CJK columns promoted to `UprightColumn`; `OCRTEXT_CLEAN` command line runs directly while the ribbon button opens `CleanWindow`, `OCRTEXT_RIBBON` forces a rebuild and `DocumentCreated` retry hooked; numeric-context correction restricted to numeric runs (SR50/B1 etc. preserved), vertical MText uses `\P`, clean keeps only skipped handles in the manifest, extents read-back refreshes once per sweep and batches adjustments in one transaction; docs/preview hint aligned with 1:1 write-back |
 | v0.9 | 写回质量与稳定性修复：识别检测框收紧到实际笔画墨迹范围（`InkBoxRefiner`，检测框原高度约 1.4–1.9 倍），写回文字尺寸与原文字一致；FitSolver 宽度因子下限 `minWidthFactor`（默认 0.75，设置窗口可调），不再过度压缩字宽与字间距；按识别内容区分中/英文字体样式（含中文用 `OCR_STYLE` 宋体，纯英文/数字/符号用 `OCR_STYLE_EN` Arial，可配置 `textStyleEn` / `textStylePresetEn` 及 SHX 预设）；旋转 UCS 或旋转块链下场景/遮挡框改用变换副本精确外接框并保留 WCS 预筛；清理清单只保留仍存在的跳过句柄（已不存在句柄移除），无活动图纸时不再误删清单；OCR 文本中的字面 `\P` 在 MText 中转义；`OCRTEXT_RIBBON` 在旧页签无法移除时报失败；测试 Core.Tests 95、Worker.Tests 45 全部通过 |
+| v0.9.1 | 修复与预览优化：预处理剔除斜向细长引线/尺寸线与空心三角箭头（引线箭头不再被误识别为多余字符导致写回文字变长）；预览右侧只绘制文字框、不叠加红字，悬停提示显示识别文本，双击编辑框字号固定 13px 不随视口缩放；README 改为中文；测试 Core.Tests 95、Worker.Tests 49 全部通过 |
 
 ---
 
@@ -379,8 +380,8 @@ Rasterization in the worker instead of host `Graphics`/plot APIs gives identical
 | Step | Method | Purpose |
 |---|---|---|
 | Binarize | fixed threshold (vector render is already black/white) | baseline |
-| Long-line removal | morphological opening with long horizontal/vertical kernels + length check; subtract; keep mask | table borders, dimension/extension lines, leaders |
-| Arrowhead suppression | small filled near-isosceles blobs at line ends (fill ratio > 0.6, glyph-like area) | exploded dimension arrowheads are not glyphs |
+| Long-line removal | morphological opening with long horizontal/vertical kernels + length check; subtract; keep mask; also drops long thin components of any orientation (diagonal/curved leader and dimension lines) | table borders, dimension/extension lines, leaders |
+| Arrowhead suppression | small near-isosceles blobs at line ends: filled blobs (fill ratio ≥ 0.45) and open outline triangles whose enclosed hole passes a linear triangular-ramp test (4 px gap closing handles slits cut by removed leader lines); glyph holes (o/e/a/A) are rejected | exploded dimension/leader arrowheads are not glyphs and must not be recognized as spurious characters |
 | Stroke hardening | 1–2 px dilation for thin single-line glyphs | raise detector recall on SHX-style strokes |
 | Noise filter | connected-component area/aspect | specks |
 | Orientation scoring | projection-profile variance over 0°/90°/180°/270°, then fine deskew −15°..+15° in 1° steps on the winning axis | pick reading axis and deskew angle |
@@ -480,7 +481,7 @@ Contract: the selection rectangle in UCS `[0, Wu] × [0, Hu]` defines capture an
 
 - Protocol `preview` request: `{ png (binary frame), blocks[], options, ownerHwnd }` → response `{ accepted, blocks[] (edited), options }`.
 - Window on an STA thread inside the worker; owner HWND set via Win32 (`SetWindowLongPtr(GWLP_HWNDPARENT)`) so it stays above CAD and minimizes with it; if the hook fails, show topmost temporarily. CAD blocks on the pipe call, not on its own modal loop.
-- Contents: bitmap overlay (block boxes by confidence; no side list); each block's recognized text is drawn in red directly at its OCR position with a box-sized font (clamped 7–16 px); click selects, double-click edits in place, the label context menu toggles write-back and `UprightColumn`/`Row`, the tooltip shows index, role tag, kind and score; confirm/cancel.
+- Contents: bitmap overlay (block frames by confidence; no side list and no red text overlay — the original text in the bitmap stays visible); hover shows the recognized text, index, role tag, kind and score in the tooltip; click selects, double-click opens an in-place editor with a fixed 13 px screen font (independent of viewport zoom), the frame context menu toggles write-back and `UprightColumn`/`Row`; confirm/cancel.
 - Headless mode (`showPreview=false`) skips the round trip; tests drive both.
 
 ### 6.10 Text correction (worker-side, bundled open-source model)

@@ -104,6 +104,15 @@ namespace OcrCad.Worker.Imaging
             {
                 int before = mask.CountInk();
                 lines = mask.RemoveLongRuns(minRun);
+                // Diagonal/curved leader and dimension lines are not horizontal or vertical runs;
+                // drop components that are much longer than a glyph and only a stroke thick.
+                double maxThickness = Math.Max(10.0, Math.Max(8.0, glyphMedianPx) * 0.2);
+                mask.RemoveComponents(delegate(PixelMask.Component c)
+                {
+                    int maxDim = Math.Max(c.Width, c.Height);
+                    if (maxDim < minRun) return false;
+                    return (double)c.Area / maxDim <= maxThickness;
+                }, lines);
                 result.RemovedLinePixels = before - mask.CountInk();
             }
 
@@ -114,11 +123,16 @@ namespace OcrCad.Worker.Imaging
                 result.RemovedArrowheads = mask.RemoveComponents(delegate(PixelMask.Component c)
                 {
                     if (c.Area < 16 || c.Area > 8.0 * glyph * glyph) return false;
-                    if (c.FillRatio < 0.45) return false;
                     int maxDim = Math.Max(c.Width, c.Height);
                     int minDim = Math.Min(c.Width, c.Height);
                     if (minDim <= 0 || maxDim < 1.1 * minDim || maxDim > 3.0 * minDim) return false;
-                    return mask.AnyNear(c.MinX, c.MinY, c.MaxX, c.MaxY, lineMask, 2);
+                    if (!mask.AnyNear(c.MinX, c.MinY, c.MaxX, c.MaxY, lineMask, 2)) return false;
+                    if (c.FillRatio >= 0.45) return true;
+                    // Open arrowheads are three strokes around a triangular hole; glyphs near a line
+                    // fail the triangular ramp test. A removed leader line can cut a stroke-width
+                    // slit into the outline, so close gaps up to ~8 px before testing the hole.
+                    if (maxDim > 2.0 * glyph) return false;
+                    return mask.IsTriangularOutline(c, 4);
                 });
             }
 

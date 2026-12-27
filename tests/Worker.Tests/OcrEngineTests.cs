@@ -150,6 +150,42 @@ namespace OcrCad.Worker.Tests
         }
 
         [Fact]
+        public void OpenArrowheadBetweenWords_IsRemovedBeforeRecognition()
+        {
+            using (var bitmap = new SKBitmap(new SKImageInfo(1400, 320, SKColorType.Bgra8888, SKAlphaType.Opaque)))
+            {
+                using (var canvas = new SKCanvas(bitmap))
+                using (var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true })
+                using (var font = new SKFont(SKTypeface.FromFamilyName("Arial"), 78))
+                {
+                    canvas.Clear(SKColors.White);
+                    canvas.DrawText("IEC61850 protocol", 40, 120, SKTextAlign.Left, font, paint);
+                    float protocolEnd = 40 + font.MeasureText("IEC61850 protocol");
+                    float gapX = 40 + font.MeasureText("IEC61850 protocol ") + 20;
+                    canvas.DrawText("communication", gapX, 120, SKTextAlign.Left, font, paint);
+                    paint.Style = SKPaintStyle.Stroke;
+                    paint.StrokeWidth = 5;
+                    float cx = (protocolEnd + gapX) * 0.5f;
+                    var tri = new SKPath();
+                    tri.MoveTo(cx, 70);
+                    tri.LineTo(cx - 26, 135);
+                    tri.LineTo(cx + 26, 135);
+                    tri.Close();
+                    canvas.DrawPath(tri, paint);
+                    canvas.DrawLine(cx, 135, cx, 315, paint);
+                }
+
+                using (PreprocessResult prep = Preprocessor.Run(bitmap, 60))
+                using (var engine = new RapidOcrEngine())
+                {
+                    OcrEngineResult result = engine.Recognize(prep.OcrBitmap);
+                    string joined = string.Join(" ", result.Boxes.Select(b => b.Text));
+                    Assert.Equal("IEC61850 protocol communication", joined);
+                }
+            }
+        }
+
+        [Fact]
         public void Rotated90Degrees_InverseQuadPreservesVerticalReadingEdge()
         {
             using (var bitmap = new SKBitmap(new SKImageInfo(520, 520, SKColorType.Bgra8888, SKAlphaType.Opaque)))

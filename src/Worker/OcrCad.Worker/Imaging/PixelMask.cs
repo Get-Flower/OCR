@@ -243,8 +243,8 @@ namespace OcrCad.Worker.Imaging
             return components;
         }
 
-        /// <summary>Removes components matching a predicate; returns the number removed.</summary>
-        public int RemoveComponents(Predicate<Component> predicate)
+        /// <summary>Removes components matching a predicate; returns the number removed. Pixels of removed components are recorded into <paramref name="recordRemoved"/> when given.</summary>
+        public int RemoveComponents(Predicate<Component> predicate, PixelMask recordRemoved = null)
         {
             if (predicate == null) return 0;
             int removed = 0;
@@ -292,13 +292,186 @@ namespace OcrCad.Worker.Imaging
 
                     if (predicate(comp))
                     {
-                        for (int i = 0; i < pixels.Count; i++) Ink[pixels[i]] = false;
+                        for (int i = 0; i < pixels.Count; i++)
+                        {
+                            Ink[pixels[i]] = false;
+                            if (recordRemoved != null) recordRemoved.Ink[pixels[i]] = true;
+                        }
+
                         removed++;
                     }
                 }
             }
 
             return removed;
+        }
+
+        /// <summary>
+        /// True when the component is a closed outline whose enclosed hole is triangular (leader
+        /// arrowhead drawn as three strokes). Glyph holes such as o/e/a fail the linear width ramp test.
+        /// </summary>
+        public bool IsTriangularOutline(Component c, int gapClosePx = 1)
+        {
+            if (c == null || c.Width < 4 || c.Height < 4) return false;
+            int w = c.Width;
+            int h = c.Height;
+            int radius = gapClosePx < 0 ? 0 : gapClosePx;
+            int pad = radius + 1;
+            int pw = w + pad * 2;
+            int ph = h + pad * 2;
+            int total = pw * ph;
+
+            // Morphological closing (dilate then erode) closes stroke-width slits cut by a removed
+            // leader line without shrinking the enclosed hole.
+            var dilated = new bool[total];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    if (!IsInk(c, x, y)) continue;
+                    int cy = y + pad;
+                    int cx = x + pad;
+                    for (int dy = -radius; dy <= radius; dy++)
+                    {
+                        int yy = cy + dy;
+                        for (int dx = -radius; dx <= radius; dx++)
+                        {
+                            dilated[yy * pw + (cx + dx)] = true;
+                        }
+                    }
+                }
+            }
+
+            var closed = new bool[total];
+            for (int y = 0; y < ph; y++)
+            {
+                for (int x = 0; x < pw; x++)
+                {
+                    if (!dilated[y * pw + x]) continue;
+                    bool all = true;
+                    for (int dy = -radius; dy <= radius && all; dy++)
+                    {
+                        int yy = y + dy;
+                        if (yy < 0 || yy >= ph)
+                        {
+                            all = false;
+                            break;
+                        }
+
+                        for (int dx = -radius; dx <= radius; dx++)
+                        {
+                            int xx = x + dx;
+                            if (xx < 0 || xx >= pw || !dilated[yy * pw + xx])
+                            {
+                                all = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    closed[y * pw + x] = all;
+                }
+            }
+
+            var outside = new bool[total];
+            var queue = new int[total];
+            int head = 0;
+            int tail = 0;
+            for (int x = 0; x < pw; x++)
+            {
+                EnqueueOutside(x, 0, pw, closed, outside, queue, ref tail);
+                EnqueueOutside(x, ph - 1, pw, closed, outside, queue, ref tail);
+            }
+
+            for (int y = 0; y < ph; y++)
+            {
+                EnqueueOutside(0, y, pw, closed, outside, queue, ref tail);
+                EnqueueOutside(pw - 1, y, pw, closed, outside, queue, ref tail);
+            }
+
+            while (head < tail)
+            {
+                int i = queue[head++];
+                int x = i % pw;
+                int y = i / pw;
+                if (x > 0) EnqueueOutside(x - 1, y, pw, closed, outside, queue, ref tail);
+                if (x < pw - 1) EnqueueOutside(x + 1, y, pw, closed, outside, queue, ref tail);
+                if (y > 0) EnqueueOutside(x, y - 1, pw, closed, outside, queue, ref tail);
+                if (y < ph - 1) EnqueueOutside(x, y + 1, pw, closed, outside, queue, ref tail);
+            }
+
+            int hx0 = int.MaxValue, hx1 = -1, hy0 = int.MaxValue, hy1 = -1;
+            int hole = 0;
+            for (int y = 0; y < ph; y++)
+            {
+                for (int x = 0; x < pw; x++)
+                {
+                    int i = y * pw + x;
+                    if (outside[i] || closed[i]) continue;
+                    hole++;
+                    if (x < hx0) hx0 = x;
+                    if (x > hx1) hx1 = x;
+                    if (y < hy0) hy0 = y;
+                    if (y > hy1) hy1 = y;
+                }
+            }
+
+            if (hole < 16 || hole < 0.15 * w * h) return false;
+            int holeW = hx1 - hx0 + 1;
+            int holeH = hy1 - hy0 + 1;
+            if (holeW < 0.4 * w || holeH < 0.4 * h || holeH < 4) return false;
+
+            int rows = holeH;
+            var widths = new int[rows];
+            for (int y = hy0; y <= hy1; y++)
+            {
+                int rowW = 0;
+                for (int x = hx0; x <= hx1; x++)
+                {
+                    int i = y * pw + x;
+                    if (!outside[i] && !closed[i]) rowW++;
+                }
+
+                widths[y - hy0] = rowW;
+            }
+
+            double upError = RampError(widths, false);
+            double downError = RampError(widths, true);
+            // Closed triangle holes stay near a linear ramp (~0.17 after 4 px gap closing);
+            // glyph holes (o, e, a, A, ...) are far from linear (>= 0.77 in calibration).
+            return Math.Min(upError, downError) <= 0.35;
+        }
+
+        private bool IsInk(Component c, int x, int y)
+        {
+            int px = c.MinX + x;
+            int py = c.MinY + y;
+            if (px < 0 || py < 0 || px >= Width || py >= Height) return false;
+            return Ink[py * Width + px];
+        }
+
+        private static void EnqueueOutside(int x, int y, int w, bool[] barrier, bool[] outside, int[] queue, ref int tail)
+        {
+            int i = y * w + x;
+            if (outside[i] || barrier[i]) return;
+            outside[i] = true;
+            queue[tail++] = i;
+        }
+
+        /// <summary>Normalized mean deviation of hole row widths from a linear triangle ramp.</summary>
+        private static double RampError(int[] widths, bool apexDown)
+        {
+            int rows = widths.Length;
+            double max = apexDown ? widths[0] : widths[rows - 1];
+            if (max < 1) return 1.0;
+            double error = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                double expected = apexDown ? max * (rows - r) / rows : max * (r + 1.0) / rows;
+                error += Math.Abs(widths[r] - expected);
+            }
+
+            return error / (max * rows);
         }
 
         public bool AnyNear(int minX, int minY, int maxX, int maxY, PixelMask other, int margin)

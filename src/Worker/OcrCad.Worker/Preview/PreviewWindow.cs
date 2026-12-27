@@ -134,7 +134,7 @@ namespace OcrCad.Worker.Preview
 
             _legend = new TextBlock
             {
-                Text = "红字: 识别文字   绿框: 已采纳\n橙框: 需确认   灰框: 不写回",
+                Text = "绿框: 已采纳   橙框: 需确认\n灰框: 不写回   蓝虚线: 未写回",
                 FontSize = 11,
                 Foreground = Brushes.DimGray,
                 TextAlignment = TextAlignment.Right,
@@ -627,17 +627,14 @@ namespace OcrCad.Worker.Preview
             CommitEdit();
         }
 
-        private static double LabelFontSize(double boxHeightPx)
-        {
-            double size = boxHeightPx * 0.68;
-            if (size < 7.0) size = 7.0;
-            if (size > 16.0) size = 16.0;
-            return size;
-        }
+        /// <summary>Fixed screen font size of the in-place editor; independent of viewport zoom.</summary>
+        private const double EditorFontSize = 13.0;
 
         private string BuildBlockToolTip(int index, PreviewBlock block)
         {
-            string tip = (index + 1) + " | " + RoleLabel(block.Role) + " | " + KindLabel(block.Kind)
+            string text = string.IsNullOrEmpty(block.Text) ? "（空）" : block.Text;
+            if (text.Length > 80) text = text.Substring(0, 80) + "…";
+            string tip = text + "\n" + (index + 1) + " | " + RoleLabel(block.Role) + " | " + KindLabel(block.Kind)
                 + " | " + block.Score.ToString("F2");
             if (block.NeedsConfirm) tip += " | 需确认";
             if (!block.Include) tip += " | 不写回";
@@ -769,7 +766,10 @@ namespace OcrCad.Worker.Preview
                         Stroke = new SolidColorBrush(frameColor),
                         StrokeThickness = selected ? 2.4 : 1.4,
                         StrokeDashArray = block.NeedsConfirm && !selected ? new DoubleCollection { 4, 2 } : null,
-                        Fill = new SolidColorBrush(Color.FromArgb((byte)(selected ? 32 : 14), frameColor.R, frameColor.G, frameColor.B))
+                        Fill = new SolidColorBrush(Color.FromArgb((byte)(selected ? 32 : 14), frameColor.R, frameColor.G, frameColor.B)),
+                        Cursor = Cursors.Hand,
+                        ToolTip = BuildBlockToolTip(i, block),
+                        ContextMenu = BuildBlockMenu(i)
                     };
                     Canvas.SetLeft(rect, left);
                     Canvas.SetTop(rect, top);
@@ -783,20 +783,23 @@ namespace OcrCad.Worker.Preview
                     };
                     _overlay.Children.Add(rect);
 
-                    double fontSize = LabelFontSize(h);
+                    // The right pane draws frames only; the original text in the bitmap is already
+                    // visible, so no red text labels are overlaid. Double-click opens a fixed-size editor.
                     if (i == _editingIndex)
                     {
                         var editor = new TextBox
                         {
                             Text = block.Text ?? "",
-                            FontSize = fontSize,
+                            FontSize = EditorFontSize,
                             Foreground = Brushes.Red,
                             Background = new SolidColorBrush(Color.FromArgb(245, 255, 255, 255)),
                             BorderBrush = Brushes.Red,
                             BorderThickness = new Thickness(1),
-                            Padding = new Thickness(0),
-                            MinWidth = Math.Max(80, w + 8),
-                            MaxWidth = Math.Max(160, _stage.Width - Math.Max(0, left))
+                            Padding = new Thickness(2, 0, 2, 0),
+                            VerticalContentAlignment = VerticalAlignment.Center,
+                            Height = EditorFontSize + 9,
+                            MinWidth = Math.Max(140, w + 8),
+                            MaxWidth = Math.Max(200, _stage.Width - Math.Max(0, left))
                         };
                         editor.KeyDown += OnEditorKeyDown;
                         editor.LostKeyboardFocus += OnEditorLostFocus;
@@ -805,49 +808,7 @@ namespace OcrCad.Worker.Preview
                         Canvas.SetTop(editor, Math.Max(0, top - 1));
                         Panel.SetZIndex(editor, 20000);
                         _overlay.Children.Add(editor);
-                        continue;
                     }
-
-                    string display = string.IsNullOrEmpty(block.Text) ? "（空）" : block.Text;
-                    var labelText = new TextBlock
-                    {
-                        Text = display,
-                        Foreground = Brushes.Red,
-                        FontSize = fontSize,
-                        FontWeight = FontWeights.Normal,
-                        TextWrapping = TextWrapping.NoWrap,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        MaxWidth = Math.Max(40, _stage.Width - Math.Max(0, left) - 2),
-                        IsHitTestVisible = false
-                    };
-                    var label = new Border
-                    {
-                        Background = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255)),
-                        BorderBrush = selected ? new SolidColorBrush(Colors.DodgerBlue) : Brushes.Transparent,
-                        BorderThickness = new Thickness(selected ? 1.2 : 0),
-                        CornerRadius = new CornerRadius(2),
-                        Padding = new Thickness(1, 0, 2, 0),
-                        Child = labelText,
-                        Opacity = included ? 1.0 : 0.6,
-                        Cursor = Cursors.Hand,
-                        ToolTip = BuildBlockToolTip(i, block),
-                        ContextMenu = BuildBlockMenu(i)
-                    };
-                    label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                    double labelH = label.DesiredSize.Height;
-                    double labelLeft = Math.Max(0, left);
-                    double labelTop = top + Math.Max(0, (h - labelH) * 0.5);
-                    Canvas.SetLeft(label, labelLeft);
-                    Canvas.SetTop(label, labelTop);
-                    Panel.SetZIndex(label, selected ? 10000 + i : 100 + i);
-                    int labelIndex = i;
-                    label.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e)
-                    {
-                        if (e.ClickCount >= 2) BeginEdit(labelIndex);
-                        else SelectBlock(labelIndex);
-                        e.Handled = true;
-                    };
-                    _overlay.Children.Add(label);
                 }
             }
             finally

@@ -8,7 +8,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <CodePage>65001</CodePage>
-    <Version>0.9.0</Version>
+    <Version>0.9.1</Version>
     <Company>OcrCad</Company>
     <Product>OcrCad</Product>
     <EnableNETAnalyzers>false</EnableNETAnalyzers>
